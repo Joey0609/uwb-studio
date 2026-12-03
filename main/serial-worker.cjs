@@ -120,9 +120,10 @@ function createLiveFramer(port){return new TelemetryFramer({onLine:bytes=>receiv
 function receiveLine(port,bytes) {
   if(ports.get(port.path)!==port||port.accepting===false)return;
   const text=port.decoder.decode(bytes).replace(/\r$/,'');if(!text)return;
-  if(text.startsWith('{')){
+  const trimmed=text.trim();
+  if(trimmed.startsWith('{')){
     try{
-      const msg=JSON.parse(text);
+      const msg=JSON.parse(trimmed);
       if(msg&&(msg.ts===8||msg.ts===10)){
         if(!port.otaActive||msg.cmd!=='ota_progress')line(port,text);
         if(typeof port.otaWaiter==='function')port.otaWaiter(msg);
@@ -566,7 +567,11 @@ async function querySerialFirmwareInfo({path:portPath}={}){
     return {ok:false,path:portPath,error:'虚拟串口'};
   }
   const temp=new SerialPort({path:portPath,baudRate:115200,autoOpen:false,rtscts:false,hupcl:false});
-  await new Promise((resolve,reject)=>temp.open(e=>e?reject(e):resolve()));
+  try{
+    await new Promise((resolve,reject)=>temp.open(e=>e?reject(e):resolve()));
+  }catch(err){
+    return {ok:false,path:portPath,openFailed:true,error:`打开串口失败：${err?.message||'无法打开'}`};
+  }
   try{
     await new Promise(resolve=>temp.set({dtr:false,rts:false},()=>resolve()));
     const msg=await new Promise((resolve,reject)=>{
@@ -628,16 +633,34 @@ async function runSerialOta({path:portPath,filePath,targetVersion}={}){
     const vid=Number.parseInt(info.vendorId||'',16)||0x303a;
     const pid=Number.parseInt(info.productId||'',16)||0x1001;
 
-    await flashSerialWithEsptool({
-      path:portPath,
-      filePath,
-      vendorId:vid,
-      productId:pid,
-      isAborted:()=>serialOtaAbortSet.has(portPath),
-      onProgress:({stage,percent,message})=>{
-        emit({state:'running',stage,oldVersion,sendPercent:percent,ackPercent:percent,message});
+    while(true){
+      if(serialOtaAbortSet.has(portPath))throw Error('用户已取消升级');
+      const live=await SerialPort.list().catch(()=>[]);
+      if(!live.some(item=>item.path.toUpperCase()===portPath.toUpperCase())){
+        throw Error('串口已拔出');
       }
-    });
+      try{
+        await flashSerialWithEsptool({
+          path:portPath,
+          filePath,
+          vendorId:vid,
+          productId:pid,
+          isAborted:()=>serialOtaAbortSet.has(portPath),
+          onProgress:({stage,percent,message})=>{
+            emit({state:'running',stage,oldVersion,sendPercent:percent,ackPercent:percent,message});
+          }
+        });
+        break;
+      }catch(flashErr){
+        const msg=String(flashErr?.message||flashErr||'');
+        if(!serialOtaAbortSet.has(portPath)&&/Opening|Access denied|拒绝访问|无法打开|Cannot open|busy|Resource busy/i.test(msg)){
+          emit({state:'running',stage:'open-failed',oldVersion,sendPercent:0,ackPercent:0,message:'打开串口失败，3秒后自动重试...'});
+          await new Promise(r=>setTimeout(r,3000));
+          continue;
+        }
+        throw flashErr;
+      }
+    }
 
     emit({state:'running',stage:'reboot',oldVersion,sendPercent:100,ackPercent:100,message:'等待设备重启...'});
     await new Promise(r=>setTimeout(r,1800));

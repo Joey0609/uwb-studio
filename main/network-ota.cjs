@@ -193,6 +193,16 @@ function createNetworkOtaManager({ emitIpProgress, emitIpResult, emitOtaProgress
     return [...wifiDevices.values()].sort((a, b) => ipToInt(a.ip) - ipToInt(b.ip));
   }
 
+  function removeWifiDevice(ip) {
+    wifiDevices.delete(ip);
+    return { ok: true, devices: getWifiDevices() };
+  }
+
+  function clearWifiDevices() {
+    wifiDevices.clear();
+    return { ok: true, devices: [] };
+  }
+
   async function queryWifiDeviceVersion(ip) {
     try {
       const info = await httpGetJson(ip, '/api/ota/info', 2500);
@@ -401,6 +411,8 @@ function createNetworkOtaManager({ emitIpProgress, emitIpResult, emitOtaProgress
     scanIPs,
     cancelScan,
     getWifiDevices,
+    removeWifiDevice,
+    clearWifiDevices,
     queryWifiDeviceVersion,
     inspectFirmwareFile,
     startBatchOta,

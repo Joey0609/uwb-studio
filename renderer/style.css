@@ -242,3 +242,14 @@
 .theme-choice.active svg{transform:scale(1.1)}
 .theme-choice.active .sun{transform:rotate(45deg) scale(1.1)}
 .theme-choice.active .moon{transform:rotate(-12deg) scale(1.1)}
+
+/* 已连接 Wi-Fi 设备列表弹窗 */
+.wifi-list-modal{width:min(680px,90vw)}
+.wifi-list-body{padding:0 24px;max-height:58vh;overflow-y:auto}
+.wifi-device-list{display:flex;flex-direction:column;gap:8px}
+.wifi-device-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px 12px;align-items:center;padding:11px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);animation:serial-row-in .18s ease-out}
+.wifi-device-main{min-width:0}
+.wifi-device-title{font-size:13px;font-weight:600;display:flex;align-items:center;gap:8px}
+.wifi-device-sub{font-size:11px;color:var(--muted);font-family:var(--mono);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wifi-status-pill{font-size:11px;font-weight:600;padding:2px 9px;border-radius:999px;background:var(--success-soft);color:var(--success-ink)}
+.wifi-status-pill.offline{background:var(--danger-soft);color:var(--danger-ink)}

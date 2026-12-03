@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('uwb',Object.freeze({
   updateAction:args=>invoke('updateAction',args),
   getSubnets:()=>invoke('getSubnets'),scanIPs:args=>invoke('scanIPs',args),cancelScan:()=>invoke('cancelScan'),
   getWifiDevices:()=>invoke('getWifiDevices'),
+  removeWifiDevice:ip=>invoke('removeWifiDevice',ip),
+  clearWifiDevices:()=>invoke('clearWifiDevices'),
   querySerialFirmwareInfo:args=>invoke('querySerialFirmwareInfo',args),
   queryWifiFirmwareInfo:ip=>invoke('queryWifiFirmwareInfo',ip),
   selectOtaBin:()=>invoke('selectOtaBin'),inspectOtaBin:filePath=>invoke('inspectOtaBin',filePath),

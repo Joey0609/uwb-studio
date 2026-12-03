@@ -132,6 +132,8 @@ else{
     ipcMain.handle('uwb:scanIPs',(e,args)=>{guard(e);return networkOta.scanIPs(args);});
     ipcMain.handle('uwb:cancelScan',e=>{guard(e);return networkOta.cancelScan();});
     ipcMain.handle('uwb:getWifiDevices',e=>{guard(e);return networkOta.getWifiDevices();});
+    ipcMain.handle('uwb:removeWifiDevice',(e,ip)=>{guard(e);return networkOta.removeWifiDevice(ip);});
+    ipcMain.handle('uwb:clearWifiDevices',e=>{guard(e);return networkOta.clearWifiDevices();});
     ipcMain.handle('uwb:queryWifiFirmwareInfo',(e,ip)=>{guard(e);return networkOta.queryWifiDeviceVersion(ip);});
     ipcMain.handle('uwb:selectOtaBin',async e=>{
       guard(e);

@@ -650,6 +650,7 @@
   $('empty-connect').addEventListener('click', () => openPorts());
   $('scan-ports').addEventListener('click', () => window.UwbDiscovery?.openSerialScan());
   $('scan-ips').addEventListener('click', () => window.UwbDiscovery?.openIpScan());
+  $('wifi-devices-btn').addEventListener('click', () => window.UwbDiscovery?.openWifiDevices());
   $('open-ota').addEventListener('click', () => window.UwbOtaDialog?.open(state.snapshot));
   $('port-matrix-connect').addEventListener('click', () => openPorts());
   $('add-port').addEventListener('click', () => openPorts());

@@ -67,11 +67,114 @@
   }
 
   function updateWifiCountBadge() {
-    const badge = $('wifi-count');
-    if (!badge) return;
+    const label = $('wifi-devices-label');
+    const dot = $('wifi-status-dot');
     const count = ipDevices.size;
-    badge.textContent = `${count} 台 Wi-Fi`;
-    badge.hidden = count === 0;
+    if (label) label.textContent = `已连接 ${count} 个 Wi-Fi 设备`;
+    if (dot) dot.classList.toggle('neutral', count === 0);
+  }
+
+  function renderWifiDeviceList() {
+    const host = $('wifi-device-list');
+    const summary = $('wifi-list-summary');
+    const clearBtn = $('wifi-clear-btn');
+    if (!host) return;
+    host.replaceChildren();
+    const list = [...ipDevices.values()].sort((a, b) => ipToInt(a.ip) - ipToInt(b.ip));
+    if (summary) summary.textContent = `共 ${list.length} 台设备`;
+    if (clearBtn) clearBtn.disabled = list.length === 0;
+
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent = '暂无已连接的 Wi-Fi 设备';
+      host.appendChild(empty);
+      return;
+    }
+
+    for (const dev of list) {
+      const row = document.createElement('div');
+      row.className = 'wifi-device-row';
+
+      const main = document.createElement('div');
+      main.className = 'wifi-device-main';
+      const title = document.createElement('div');
+      title.className = 'wifi-device-title';
+      title.textContent = `${dev.ip}${dev.rac_addr ? ` · 节点 ${dev.rac_addr}` : ''}`;
+      if (dev.fw_version) {
+        const ver = document.createElement('span');
+        ver.className = 'ota-transport-badge';
+        ver.textContent = `v${dev.fw_version}`;
+        title.appendChild(ver);
+      }
+
+      const sub = document.createElement('div');
+      sub.className = 'wifi-device-sub';
+      const parts = [];
+      if (dev.ssid) parts.push(`SSID: ${dev.ssid}`);
+      if (Number.isFinite(dev.battery_mv)) parts.push(`电池 ${dev.battery_mv} mV`);
+      sub.textContent = parts.join(' · ') || 'HTTP 80 端口在线';
+      main.append(title, sub);
+
+      const pill = document.createElement('span');
+      pill.className = `wifi-status-pill${dev.offline ? ' offline' : ''}`;
+      pill.textContent = dev.offline ? '离线' : '在线';
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'button icon-button';
+      removeBtn.title = `移除 ${dev.ip}`;
+      removeBtn.setAttribute('aria-label', removeBtn.title);
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+      use.setAttribute('href', '#i-trash');
+      svg.appendChild(use);
+      removeBtn.appendChild(svg);
+      removeBtn.addEventListener('click', async () => {
+        ipDevices.delete(dev.ip);
+        if (api?.removeWifiDevice) await api.removeWifiDevice(dev.ip);
+        updateWifiCountBadge();
+        renderWifiDeviceList();
+      });
+
+      row.append(main, pill, removeBtn);
+      host.appendChild(row);
+    }
+  }
+
+  async function refreshWifiDevices() {
+    if (!api) return;
+    const btn = $('wifi-refresh-btn');
+    if (btn) btn.disabled = true;
+    try {
+      const list = await api.getWifiDevices();
+      ipDevices.clear();
+      for (const dev of list || []) ipDevices.set(dev.ip, dev);
+      await Promise.allSettled([...ipDevices.values()].map(async dev => {
+        try {
+          const res = await api.queryWifiFirmwareInfo(dev.ip);
+          if (res?.ok) {
+            dev.offline = false;
+            if (res.info?.version) dev.fw_version = res.info.version;
+          } else {
+            dev.offline = true;
+          }
+        } catch {
+          dev.offline = true;
+        }
+      }));
+      updateWifiCountBadge();
+      renderWifiDeviceList();
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function openWifiDevices() {
+    renderWifiDeviceList();
+    const dialog = $('wifi-devices-dialog');
+    if (dialog && !dialog.open) dialog.showModal();
+    if (ipDevices.size > 0) void refreshWifiDevices();
   }
 
   // ===== 串口扫描（WalkingJourney 一致 UI，固定 115200 + racaddr） =====
@@ -396,9 +499,18 @@
     }
   });
 
+  $('wifi-refresh-btn')?.addEventListener('click', () => void refreshWifiDevices());
+  $('wifi-clear-btn')?.addEventListener('click', async () => {
+    ipDevices.clear();
+    if (api?.clearWifiDevices) await api.clearWifiDevices();
+    updateWifiCountBadge();
+    renderWifiDeviceList();
+  });
+
   window.UwbDiscovery = {
     openSerialScan,
     openIpScan,
+    openWifiDevices,
     getWifiDevices: () => [...ipDevices.values()]
   };
 })();

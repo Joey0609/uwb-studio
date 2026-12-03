@@ -10,8 +10,11 @@
   let devices = []; // { targetKey, type: 'serial' | 'wifi', id, label, sub, version }
   let latestSnapshot = null;
   let watchTimer = null;
+  let openRetryTimer = null;
   const selectedKeys = new Set();
   const progressMap = new Map();
+  const versionCache = new Map();
+  const openFailedKeys = new Map(); // targetKey -> error message
 
   function formatBytes(n) {
     const v = Number(n) || 0;
@@ -77,7 +80,13 @@
 
       const sub = document.createElement('div');
       sub.className = 'ota-device-sub';
-      sub.textContent = dev.sub;
+      const openErr = openFailedKeys.get(dev.targetKey);
+      if (openErr) {
+        sub.textContent = `${openErr}（3秒后自动重试）`;
+        sub.style.color = 'var(--danger)';
+      } else {
+        sub.textContent = dev.sub;
+      }
       info.append(title, sub);
 
       const badge = document.createElement('span');
@@ -140,7 +149,7 @@
         kind: p.kind || liveMap.get(upper)?.kind || 'unknown',
         label: `${p.path}${p.nodeId ? ` · 节点 ${p.nodeId}` : ''}`,
         sub: p.connected ? '已连接 · esptool 烧录' : '未连接 · esptool 烧录',
-        version: prev?.version || null
+        version: versionCache.get(targetKey) || prev?.version || null
       });
     }
 
@@ -157,7 +166,7 @@
         kind: lp.kind || 'unknown',
         label: lp.path,
         sub: `${desc} · esptool 烧录`,
-        version: prev?.version || null
+        version: versionCache.get(targetKey) || prev?.version || null
       });
     }
 
@@ -165,13 +174,14 @@
     for (const w of wifiList || []) {
       const targetKey = `wifi:${w.ip}`;
       const prev = devices.find(d => d.targetKey === targetKey);
+      if (w.fw_version) versionCache.set(targetKey, w.fw_version);
       next.push({
         targetKey,
         type: 'wifi',
         id: w.ip,
         label: `${w.ip}${w.rac_addr ? ` · 节点 ${w.rac_addr}` : ''}`,
         sub: w.ssid ? `SSID: ${w.ssid}` : 'Wi-Fi HTTP 80',
-        version: w.fw_version || prev?.version || null
+        version: w.fw_version || versionCache.get(targetKey) || prev?.version || null
       });
     }
 
@@ -188,9 +198,55 @@
         selectedKeys.add(d.targetKey);
       }
     }
+    for (const key of [...openFailedKeys.keys()]) {
+      if (!devices.some(d => d.targetKey === key)) openFailedKeys.delete(key);
+    }
     if (changed || !watchTimer) {
       renderDeviceList();
     }
+  }
+
+  function scheduleOpenRetry() {
+    clearTimeout(openRetryTimer);
+    openRetryTimer = null;
+    const dialog = $('ota-dialog');
+    if (!dialog?.open || running || openFailedKeys.size === 0) return;
+    openRetryTimer = setTimeout(async () => {
+      openRetryTimer = null;
+      if (!dialog.open || running || openFailedKeys.size === 0) return;
+      const targets = [...openFailedKeys.keys()]
+        .map(k => devices.find(d => d.targetKey === k))
+        .filter(Boolean);
+      if (!targets.length) {
+        openFailedKeys.clear();
+        return;
+      }
+      await refreshTargetListVersions(targets);
+      scheduleOpenRetry();
+    }, 3000);
+  }
+
+  async function refreshTargetListVersions(targetList) {
+    await Promise.allSettled(targetList.map(async dev => {
+      try {
+        const res = dev.type === 'wifi'
+          ? await api.queryWifiFirmwareInfo(dev.id)
+          : await api.querySerialFirmwareInfo({ path: dev.id });
+        if (res?.ok) {
+          openFailedKeys.delete(dev.targetKey);
+          if (res.info?.version) {
+            versionCache.set(dev.targetKey, res.info.version);
+            const live = devices.find(d => d.targetKey === dev.targetKey);
+            if (live) live.version = res.info.version;
+          }
+        } else if (res?.openFailed) {
+          openFailedKeys.set(dev.targetKey, res.error || '打开串口失败');
+        } else {
+          openFailedKeys.delete(dev.targetKey);
+        }
+      } catch {}
+    }));
+    renderDeviceList();
   }
 
   async function refreshVersions() {
@@ -198,17 +254,8 @@
     const btn = $('ota-refresh-versions');
     btn.disabled = true;
     try {
-      await Promise.allSettled(devices.map(async dev => {
-        try {
-          const res = dev.type === 'wifi'
-            ? await api.queryWifiFirmwareInfo(dev.id)
-            : await api.querySerialFirmwareInfo({ path: dev.id });
-          if (res?.ok && res.info?.version) {
-            dev.version = res.info.version;
-          }
-        } catch {}
-      }));
-      renderDeviceList();
+      await refreshTargetListVersions([...devices]);
+      scheduleOpenRetry();
     } finally {
       btn.disabled = false;
     }
@@ -279,6 +326,9 @@
 
   $('ota-start-btn')?.addEventListener('click', async () => {
     if (!api || running || !selectedBin || selectedKeys.size === 0) return;
+    clearTimeout(openRetryTimer);
+    openRetryTimer = null;
+    openFailedKeys.clear();
     const targets = devices.filter(d => selectedKeys.has(d.targetKey)).map(d => ({ type: d.type, id: d.id }));
     running = true;
     progressMap.clear();
@@ -310,6 +360,9 @@
   $('ota-dialog')?.addEventListener('close', () => {
     clearInterval(watchTimer);
     watchTimer = null;
+    clearTimeout(openRetryTimer);
+    openRetryTimer = null;
+    openFailedKeys.clear();
   });
 
   if (api) {
@@ -318,6 +371,7 @@
       if (!data?.targetKey) return;
       progressMap.set(data.targetKey, data);
       if (data.state === 'done' && data.newVersion) {
+        versionCache.set(data.targetKey, data.newVersion);
         const dev = devices.find(d => d.targetKey === data.targetKey);
         if (dev) dev.version = data.newVersion;
       }
