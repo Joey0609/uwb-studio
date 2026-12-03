@@ -5,7 +5,9 @@ const parentPort={on:(_name,callback)=>process.parentPort.on('message',event=>ca
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { execFile } = require('node:child_process');
 const {SerialPort} = require('serialport');
+const { flashSerialWithEsptool } = require('./esptool-serial.cjs');
 const {Model, fields} = require('./model.cjs');
 const {TelemetryFramer}=require('./telemetry.cjs');
 const commandPolicy=require('../renderer/command-policy.js');
@@ -117,7 +119,18 @@ function createLiveFramer(port){return new TelemetryFramer({onLine:bytes=>receiv
 },onError:reason=>recover(port,reason)});}
 function receiveLine(port,bytes) {
   if(ports.get(port.path)!==port||port.accepting===false)return;
-  const text=port.decoder.decode(bytes).replace(/\r$/,'');if(!text)return;line(port,text);
+  const text=port.decoder.decode(bytes).replace(/\r$/,'');if(!text)return;
+  if(text.startsWith('{')){
+    try{
+      const msg=JSON.parse(text);
+      if(msg&&(msg.ts===8||msg.ts===10)){
+        if(!port.otaActive||msg.cmd!=='ota_progress')line(port,text);
+        if(typeof port.otaWaiter==='function')port.otaWaiter(msg);
+        return;
+      }
+    }catch{}
+  }
+  line(port,text);
   if(text.startsWith('@SWARM_POS ')){
     const event=parsePosition(text,port.path);
     if(event){
@@ -174,7 +187,108 @@ function noteResult(result) {
   // 未知无线节点总数：不因看到了几个ACK就提前声称全网完成。
   if(control.scope==='connected' && control.expected.length && control.expected.every(id=>control.results.some(r=>r.node===id)))control.pending=false;
 }
-async function listPorts() { available=(await SerialPort.list()).map(identify);return available; }
+function listWindowsModePorts(){
+  if(process.platform!=='win32')return Promise.resolve([]);
+  return new Promise(resolve=>{
+    execFile('cmd.exe',['/c','mode'],{windowsHide:true,timeout:2500},(_err,stdout)=>{
+      const found=new Set();
+      const text=String(stdout||'');
+      const re=/\b(COM\d+):/gi;
+      let m;
+      while((m=re.exec(text))!==null)found.add(m[1].toUpperCase());
+      resolve([...found]);
+    });
+  });
+}
+async function listPorts() {
+  const [listed, modePaths] = await Promise.all([SerialPort.list(), listWindowsModePorts()]);
+  const byPath = new Map();
+  for(const item of listed){
+    const mapped = identify(item);
+    byPath.set(String(mapped.path).toUpperCase(), mapped);
+  }
+  for(const mp of modePaths){
+    if(!byPath.has(mp)) byPath.set(mp, identify({ path: mp, manufacturer: 'Windows Virtual COM' }));
+  }
+  available = [...byPath.values()].sort((a,b)=>{
+    const na = Number((a.path.match(/\d+/)||[])[0]||0);
+    const nb = Number((b.path.match(/\d+/)||[])[0]||0);
+    return na - nb || a.path.localeCompare(b.path);
+  });
+  return available;
+}
+async function probeSerialPort({path:portPath,timeoutMs=750}={}){
+  if(typeof portPath!=='string'||!portPath)throw Error('串口路径无效');
+  const existing=ports.get(portPath);
+  if(existing?.connected){
+    return {ok:true,status:'connected',path:portPath,nodeId:existing.nodeId??null,kind:existing.kind||'esp',
+      detail:existing.nodeId?`已连接 · 节点 ${existing.nodeId}`:'已连接',alreadyOpen:true};
+  }
+  if(serialReplay.path===portPath&&serialReplay.snapshot().reserved){
+    return {ok:false,status:'open-failed',path:portPath,reason:'该串口正用于回放发送'};
+  }
+  const info=available.find(p=>p.path.toUpperCase()===portPath.toUpperCase())||{path:portPath,kind:'unknown'};
+  if(/eltima|virtual serial/i.test(`${info.manufacturer||''} ${info.friendlyName||''}`)){
+    return {ok:false,status:'non-target',path:portPath,reason:'虚拟对连串口，已跳过'};
+  }
+  const probe=new SerialPort({path:portPath,baudRate:115200,autoOpen:false});
+  try{
+    await new Promise((resolve,reject)=>probe.open(e=>e?reject(e):resolve()));
+  }catch(err){
+    return {ok:false,status:'open-failed',path:portPath,reason:err.message||'打开失败'};
+  }
+  let acc='';
+  let matched=false;
+  let parsedNodeId=null;
+  let closeCalled=false;
+  const closeProbe=()=>new Promise(resolve=>{
+    if(closeCalled||!probe.isOpen)return resolve();
+    closeCalled=true;
+    probe.close(()=>resolve());
+  });
+  try{
+    await new Promise(resolve=>probe.set({dtr:false,rts:false},()=>resolve()));
+    await new Promise((resolve)=>{
+      const timer=setTimeout(resolve,timeoutMs);
+      const onData=(chunk)=>{
+        acc+=chunk.toString('utf8');
+        const idMatch=acc.match(/本机地址[：:]\s*[\r\n]*\s*(\d+)/);
+        if(idMatch){
+          matched=true;
+          parsedNodeId=Number(idMatch[1]);
+          clearTimeout(timer);
+          probe.off('data',onData);
+          resolve();
+          return;
+        }
+        if(/@(SWARM_|SRV2)/.test(acc)){
+          matched=true;
+          const selfMatch=acc.match(/\bself=(\d+)/);
+          if(selfMatch)parsedNodeId=Number(selfMatch[1]);
+          clearTimeout(timer);
+          probe.off('data',onData);
+          resolve();
+        }
+      };
+      probe.on('data',onData);
+      probe.write('racaddr\r\n');
+    });
+  }finally{
+    await closeProbe();
+  }
+  if(matched){
+    try{
+      await connect({path:portPath,baudRate:115200,encoding:'auto'});
+      const p=ports.get(portPath);
+      if(p&&Number.isInteger(parsedNodeId)&&!p.nodeId)p.nodeId=parsedNodeId;
+      return {ok:true,status:'connected',path:portPath,nodeId:parsedNodeId,kind:'esp',
+        detail:Number.isInteger(parsedNodeId)?`ESP32-C6 · 节点 ${parsedNodeId}`:'ESP32-C6 (racaddr 已响应)'};
+    }catch(err){
+      return {ok:false,status:'open-failed',path:portPath,reason:err.message||'连接失败'};
+    }
+  }
+  return {ok:false,status:'non-target',path:portPath,reason:'未识别为 ESP32-C6 UWB 设备（未收到 racaddr 应答）'};
+}
 async function connect({path:portPath,baudRate=115200,encoding='auto'}) {
   if(typeof portPath!=='string'||portPath.length>256||!Number.isInteger(baudRate)||baudRate<1200||baudRate>3000000||!['auto','utf8','gbk'].includes(encoding))throw Error('串口参数无效');
   if(serialReplay.path===portPath&&serialReplay.snapshot().reserved)throw Error('该串口正用于回放发送');
@@ -414,9 +528,160 @@ async function replayAction(args={}){
   }
   return serialReplay.action(args);
 }
+const serialOtaAbortSet=new Set();
+function waitSerialOtaJson(port,jsonObj,predicate,timeoutMs=8000){
+  return new Promise((resolve,reject)=>{
+    let settled=false;
+    const timer=setTimeout(()=>{
+      if(settled)return;settled=true;
+      if(port.otaWaiter===onMsg)port.otaWaiter=null;
+      reject(Error('串口 OTA 应答超时'));
+    },timeoutMs);
+    const onMsg=(msg)=>{
+      if(settled)return;
+      if(msg.cmd==='ota_error'){
+        settled=true;clearTimeout(timer);port.otaWaiter=null;
+        reject(Error(`${msg.stage||'ota'}: ${msg.reason||'error'}`));
+        return;
+      }
+      if(predicate(msg)){
+        settled=true;clearTimeout(timer);port.otaWaiter=null;
+        resolve(msg);
+      }
+    };
+    port.otaWaiter=onMsg;
+    write(port,JSON.stringify(jsonObj),'lf').catch(err=>{
+      if(settled)return;settled=true;clearTimeout(timer);port.otaWaiter=null;reject(err);
+    });
+  });
+}
+async function querySerialFirmwareInfo({path:portPath}={}){
+  const existing=ports.get(portPath);
+  if(existing?.connected){
+    const msg=await waitSerialOtaJson(existing,{cmd:'getFirmwareInfo'},m=>m.ts===8&&m.cmd==='firmware_info',1500);
+    return {ok:true,path:portPath,info:msg};
+  }
+  const info=available.find(p=>p.path.toUpperCase()===portPath.toUpperCase())||{};
+  if(/eltima|virtual serial/i.test(`${info.manufacturer||''} ${info.friendlyName||''}`)){
+    return {ok:false,path:portPath,error:'虚拟串口'};
+  }
+  const temp=new SerialPort({path:portPath,baudRate:115200,autoOpen:false,rtscts:false,hupcl:false});
+  await new Promise((resolve,reject)=>temp.open(e=>e?reject(e):resolve()));
+  try{
+    await new Promise(resolve=>temp.set({dtr:false,rts:false},()=>resolve()));
+    const msg=await new Promise((resolve,reject)=>{
+      let acc='';
+      let retryTimer=null;
+      const timer=setTimeout(()=>{
+        clearTimeout(retryTimer);
+        temp.off('data',onData);
+        reject(Error('查询固件版本超时'));
+      },1600);
+      const onData=(chunk)=>{
+        acc+=chunk.toString('utf8');
+        const lines=acc.split(/\r?\n/);
+        acc=lines.pop()||'';
+        for(const raw of lines){
+          const t=raw.trim();
+          const bootVer=t.match(/App version:\s*([0-9]+\.[0-9]+\.[0-9]+)/);
+          if(bootVer){
+            clearTimeout(timer);clearTimeout(retryTimer);temp.off('data',onData);
+            resolve({ts:8,cmd:'firmware_info',version:bootVer[1],project_ver:bootVer[1]});
+            return;
+          }
+          if(!t.startsWith('{'))continue;
+          try{
+            const parsed=JSON.parse(t);
+            if(parsed&&parsed.ts===8&&parsed.cmd==='firmware_info'){
+              clearTimeout(timer);clearTimeout(retryTimer);temp.off('data',onData);resolve(parsed);return;
+            }
+          }catch{}
+        }
+      };
+      temp.on('data',onData);
+      setTimeout(()=>{if(temp.isOpen)temp.write('{"cmd":"getFirmwareInfo"}\n');},120);
+      retryTimer=setTimeout(()=>{if(temp.isOpen)temp.write('{"cmd":"getFirmwareInfo"}\n');},700);
+    });
+    return {ok:true,path:portPath,info:msg};
+  }finally{
+    if(temp.isOpen)await new Promise(resolve=>temp.close(()=>resolve()));
+  }
+}
+async function runSerialOta({path:portPath,filePath,targetVersion}={}){
+  const targetKey=`serial:${portPath}`;
+  serialOtaAbortSet.delete(portPath);
+  const emit=(patch)=>parentPort.postMessage({event:'otaProgress',data:{targetKey,type:'serial',id:portPath,...patch}});
+  const existing=ports.get(portPath);
+  const wasConnected=Boolean(existing?.connected);
+  let oldVersion=null;
+  try{
+    if(wasConnected){
+      try{
+        const info=await waitSerialOtaJson(existing,{cmd:'getFirmwareInfo'},m=>m.ts===8&&m.cmd==='firmware_info',1500);
+        oldVersion=info.version||null;
+      }catch{}
+      emit({state:'running',stage:'disconnect',oldVersion,sendPercent:0,ackPercent:0,message:'释放串口以进入下载模式...'});
+      await disconnect(portPath);
+      await new Promise(r=>setTimeout(r,200));
+    }
+    const info=available.find(a=>a.path.toUpperCase()===portPath.toUpperCase())||{};
+    const vid=Number.parseInt(info.vendorId||'',16)||0x303a;
+    const pid=Number.parseInt(info.productId||'',16)||0x1001;
+
+    await flashSerialWithEsptool({
+      path:portPath,
+      filePath,
+      vendorId:vid,
+      productId:pid,
+      isAborted:()=>serialOtaAbortSet.has(portPath),
+      onProgress:({stage,percent,message})=>{
+        emit({state:'running',stage,oldVersion,sendPercent:percent,ackPercent:percent,message});
+      }
+    });
+
+    emit({state:'running',stage:'reboot',oldVersion,sendPercent:100,ackPercent:100,message:'等待设备重启...'});
+    await new Promise(r=>setTimeout(r,1800));
+    let newVersion=targetVersion||null;
+    if(wasConnected){
+      for(let i=0;i<8;i++){
+        try{
+          await connect({path:portPath,baudRate:115200,encoding:'auto'});
+          const p=ports.get(portPath);
+          if(p?.connected){
+            try{
+              const post=await waitSerialOtaJson(p,{cmd:'getFirmwareInfo'},m=>m.ts===8&&m.cmd==='firmware_info',1800);
+              if(post?.version)newVersion=post.version;
+            }catch{}
+            break;
+          }
+        }catch{}
+        await new Promise(r=>setTimeout(r,800));
+      }
+    }else{
+      for(let i=0;i<4;i++){
+        try{
+          const res=await querySerialFirmwareInfo({path:portPath});
+          if(res?.info?.version){newVersion=res.info.version;break;}
+        }catch{}
+        await new Promise(r=>setTimeout(r,700));
+      }
+    }
+    emit({state:'done',stage:'done',oldVersion,newVersion,sendPercent:100,ackPercent:100,message:`烧录完成 (${newVersion||'已重启'})`});
+    return {ok:true,targetKey,newVersion};
+  }catch(error){
+    const cancelled=serialOtaAbortSet.has(portPath);
+    emit({state:cancelled?'cancelled':'error',stage:'error',message:cancelled?'已取消':`烧录失败：${error.message}`});
+    return {ok:false,targetKey,error:error.message};
+  }
+}
+function interruptSerialOta({paths=[]}={}){
+  for(const p of paths||[])serialOtaAbortSet.add(p);
+  return {ok:true};
+}
 parentPort.on('message',async ({id,method,args})=>{
   try{
-    const fn={listPorts,connect,disconnect,removePort,send,control:runControl,setMode,nodeControl,export:saveExport,
+    const fn={listPorts,probeSerialPort,connect,disconnect,removePort,send,control:runControl,setMode,nodeControl,export:saveExport,
+      querySerialFirmwareInfo,runSerialOta,interruptSerialOta,
       localizationAction,fileReplayAction,replayAction,getSnapshot:()=>snapshot(false),close:async()=>{await fileReplay.close();await experiment.close();await serialReplay.action({action:'disconnect'});for(const p of ports.values())await disconnect(p.path);await new Promise(resolve=>csv.end(resolve));}}[method];
     if(!fn)throw Error('未知操作');
     const audit=['send','control','setMode','nodeControl'].includes(method)&&experiment.active&&!experiment.finalized

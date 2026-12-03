@@ -10,13 +10,14 @@ if(process.env.UWB_USER_DATA_DIR){fs.mkdirSync(process.env.UWB_USER_DATA_DIR,{re
 let window, worker, settingsPath, settings, replayFiles, fileReplayFiles, closing=false, rpcId=1, recordingWarning='';
 const {autoUpdater}=require('electron-updater');
 const {createUpdateService}=require('./updates.cjs');
-let updates;
+const {createNetworkOtaManager}=require('./network-ota.cjs');
+let updates, networkOta;
 const calls=new Map();
 const defaults={experimentDirectory:null,replayHistory:[],fileReplayHistory:[],theme:'system',showPositionZ:false,scope:'radio',gateway:null,quickVersion:QUICK_COMMANDS_VERSION,quickCommands:SELECTED_QUICK_COMMANDS.map(item=>({...item}))};
 
-function call(method,args){
+function call(method,args,timeoutMs=15000){
   return new Promise((resolve,reject)=>{
-    const id=rpcId++,timer=setTimeout(()=>{calls.delete(id);reject(Error('操作超时，请检查串口及设备状态'));},15000);
+    const id=rpcId++,timer=setTimeout(()=>{calls.delete(id);reject(Error('操作超时，请检查串口及设备状态'));},timeoutMs);
     calls.set(id,{resolve,reject,timer});worker.postMessage({id,method,args});
   });
 }
@@ -77,6 +78,9 @@ else{
     worker.stdout?.pipe(acquisitionLog,{end:false});worker.stderr?.pipe(acquisitionLog,{end:false});
     acquisitionLog.on('error',()=>{worker.stdout?.resume();worker.stderr?.resume();});
     worker.on('message',message=>{
+      if(message.event==='otaProgress'){
+        if(window&&!window.isDestroyed())window.webContents.send('uwb:otaProgress',message.data);return;
+      }
       if(message.event==='snapshot'){
         if(message.data.replay)message.data.replay=replayFiles.decorate(message.data.replay);
         if(message.data.fileReplay)message.data.fileReplay=fileReplayFiles.decorate(message.data.fileReplay);
@@ -98,14 +102,14 @@ else{
       if(window&&!window.isDestroyed())window.webContents.send('uwb:snapshot',{ports:[],nodes:[],edges:[],control:{error:error.message},recording:{error:error.message},now:Date.now()});
     });
     window=new BrowserWindow({width:1480,height:1000,minWidth:960,minHeight:720,icon:path.join(__dirname,'../assets/icon.png'),
-      title:'UWB Studio',backgroundColor:'#f5f5f0',show:false,autoHideMenuBar:true,
+      title:'UWB Studio',backgroundColor:'#f4f4fa',show:false,autoHideMenuBar:true,
       webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true}});
     const page=pathToFileURL(path.join(__dirname,'../renderer/index.html')).href;
     ipcMain.handle('uwb:updateAction',(event,args)=>{
       if(event.sender.id!==window.webContents.id||event.senderFrame!==window.webContents.mainFrame)throw Error('无效更新来源');
       return updates.action(args);
     });
-    for(const name of ['listPorts','connect','disconnect','removePort','send','control','setMode','nodeControl','localizationAction','getSnapshot']){
+    for(const name of ['listPorts','probeSerialPort','connect','disconnect','removePort','send','control','setMode','nodeControl','localizationAction','getSnapshot','querySerialFirmwareInfo']){
       ipcMain.handle('uwb:'+name,(event,args)=>{
         if(event.sender.id!==window.webContents.id||event.senderFrame!==window.webContents.mainFrame)throw Error('无效操作来源');
         if(['setMode','nodeControl'].includes(name)){
@@ -117,6 +121,27 @@ else{
         return name==='getSnapshot'?result.then(data=>({...data,replay:replayFiles.decorate(data.replay||{}),fileReplay:fileReplayFiles.decorate(data.fileReplay||{})})):result;
       });
     }
+    networkOta=createNetworkOtaManager({
+      emitIpProgress:data=>{if(window&&!window.isDestroyed())window.webContents.send('uwb:ipScanProgress',data);},
+      emitIpResult:data=>{if(window&&!window.isDestroyed())window.webContents.send('uwb:ipScanResult',data);},
+      emitOtaProgress:data=>{if(window&&!window.isDestroyed())window.webContents.send('uwb:otaProgress',data);},
+      callWorker:(method,args)=>call(method,args,method==='runSerialOta'?600000:15000)
+    });
+    const guard=(event)=>{if(event.sender.id!==window.webContents.id||event.senderFrame!==window.webContents.mainFrame)throw Error('无效操作来源');};
+    ipcMain.handle('uwb:getSubnets',e=>{guard(e);return networkOta.getLocalSubnets();});
+    ipcMain.handle('uwb:scanIPs',(e,args)=>{guard(e);return networkOta.scanIPs(args);});
+    ipcMain.handle('uwb:cancelScan',e=>{guard(e);return networkOta.cancelScan();});
+    ipcMain.handle('uwb:getWifiDevices',e=>{guard(e);return networkOta.getWifiDevices();});
+    ipcMain.handle('uwb:queryWifiFirmwareInfo',(e,ip)=>{guard(e);return networkOta.queryWifiDeviceVersion(ip);});
+    ipcMain.handle('uwb:selectOtaBin',async e=>{
+      guard(e);
+      const res=await dialog.showOpenDialog(window,{title:'选择 ESP32-C6 固件 (.bin)',filters:[{name:'固件文件',extensions:['bin']}],properties:['openFile']});
+      if(res.canceled||!res.filePaths?.[0])return {canceled:true};
+      return {canceled:false,...networkOta.inspectFirmwareFile(res.filePaths[0])};
+    });
+    ipcMain.handle('uwb:inspectOtaBin',(e,filePath)=>{guard(e);return networkOta.inspectFirmwareFile(filePath);});
+    ipcMain.handle('uwb:startOta',(e,args)=>{guard(e);return networkOta.startBatchOta(args);});
+    ipcMain.handle('uwb:interruptOta',(e,targets)=>{guard(e);return networkOta.interruptOta(targets);});
     ipcMain.handle('uwb:replayAction',async(event,args)=>{
       if(event.sender.id!==window.webContents.id||event.senderFrame!==window.webContents.mainFrame)throw Error('无效操作来源');
       return replayFiles.action(args);

@@ -4,7 +4,7 @@
   const api = window.uwb;
   const positionCells=window.UwbPositionCells,distanceMatrix=window.UwbDistanceMatrix;
   const $ = id => document.getElementById(id);
-  const COLORS = ['#199b79', '#e49660', '#9985ce', '#5599bd', '#d37b94', '#9aaa52', '#50b7b2', '#a48c73'];
+  const COLORS = ['#6d5ef6', '#e49660', '#9985ce', '#5599bd', '#d37b94', '#9aaa52', '#50b7b2', '#a48c73'];
   const state = {
     snapshot: { ports: [], nodes: [], edges: [], control: {}, recording: {}, now: Date.now() },
     selected: null, activePort: null, discovered: [], selectedPorts: new Set(), busyPorts: new Set(),
@@ -84,11 +84,24 @@
     const d = new Date(value); if (!Number.isFinite(d.getTime())) return '';
     return `${d.toLocaleTimeString('zh-CN', { hour12: false })}.${String(d.getMilliseconds()).padStart(3, '0')}`;
   }
-  function applyTheme(choice) {
+  const THEME_MODES = ['system', 'light', 'dark'];
+  const THEME_NAMES = ['跟随系统', '浅色模式', '深色模式'];
+  let themeDragging = false;
+  function syncThemeRail(choice, position) {
+    const rail = $('theme-rail');
+    const slider = $('theme-slider');
+    if (!rail || !slider) return;
+    const idx = Math.max(0, THEME_MODES.indexOf(choice));
+    const pos = position !== undefined ? position : idx;
+    slider.value = idx;
+    slider.setAttribute('aria-valuetext', THEME_NAMES[idx]);
+    rail.style.setProperty('--position', pos);
+    [...rail.querySelectorAll('.theme-choice')].forEach((el, i) => el.classList.toggle('active', i === idx));
+  }
+  function applyTheme(choice, position) {
     const dark = choice === 'dark' || (choice === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-    $('theme-select').value = choice;
-    $('theme-toggle').title = `当前：${choice === 'system' ? '跟随系统' : dark ? '深色' : '浅色'}`;
+    if (!themeDragging || position !== undefined) syncThemeRail(choice, position);
     state.chartDirty = true;
     document.querySelectorAll('[data-theme-choice]').forEach(b => b.classList.toggle('active', b.dataset.themeChoice === choice));
     window.UwbDropdowns?.refreshAll();
@@ -112,7 +125,7 @@
       for (const p of ports) {
         const card = element('article', 'port-card');
         const top = element('div', 'port-card-top'); const chip = element('div', 'device-chip');chip.append(icon('chip'));
-        const title = element('div','port-title');title.title=p.path; const name = element('div', 'port-name', p.path); const baud = element('small'); name.append(baud);
+        const title = element('div','port-title');title.title=p.path; const name = element('div', 'port-name', p.path);
         const device = element('div', 'port-device'); title.append(name, device);
         const connect = button('断开', 'button port-connect', null, () => togglePort(p.path)); const remove = button('', 'button icon-button port-remove', 'trash', () => removePort(p.path));
         remove.title = `删除串口 ${p.path}`; remove.setAttribute('aria-label', remove.title);
@@ -120,14 +133,13 @@
         const status = element('div', 'port-status'); const dot = element('span', 'status-dot');
         const label = element('span'); const counters = element('span', 'port-counters'); status.append(dot, label, counters);
         const error = element('p', 'port-error'); card.append(top, status, error); children.push(card);
-        state.portElements.set(p.path, { card, baud, device, connect, remove, label, dot, counters, error });
+        state.portElements.set(p.path, { card, device, connect, remove, label, dot, counters, error });
       }
       const add = button('添加串口', 'add-port', 'plus', () => openPorts()); add.id = 'add-port'; children.push(add);
       $('port-strip').replaceChildren(...children);
     }
     for (const p of ports) {
       const ui = state.portElements.get(p.path); if (!ui) continue;
-      text(ui.baud,p.baudRate||$('default-baud').value);
       text(ui.device,`${kindLabel(p.kind)}${p.nodeId ? ` · ${p.nodeId}` : ''}`);ui.device.title=p.path;
       text(ui.connect.firstChild,p.connected?'断开':'连接');ui.connect.disabled=state.busyPorts.has(p.path); ui.remove.disabled = state.busyPorts.has(p.path);
       text(ui.label,p.connected?`已连接 · ${modeLabel(p.mode)}`:'未连接'); ui.dot.classList.toggle('neutral', !p.connected);
@@ -164,7 +176,7 @@
       state.busyPorts.add(path); state.dirty = true;
       try {
         if (port.connected) checkResult(await api.disconnect(path));
-        else checkResult(await api.connect({ path, baudRate: Number(port.baudRate || $('default-baud').value), encoding: port.encoding || 'auto' }));
+        else checkResult(await api.connect({ path, baudRate: 115200, encoding: port.encoding || 'auto' }));
       } finally { state.busyPorts.delete(path); }
     });
   }
@@ -535,7 +547,6 @@
     text($('scan-summary'), `发现 ${state.discovered.length} 个串口`);
   }
   async function openPorts() {
-    $('dialog-baud').value = $('default-baud').value;
     if (!$('ports-dialog').open) $('ports-dialog').showModal();
     await run(() => scanPorts(false));
   }
@@ -554,13 +565,13 @@
   }
   /** @brief 对照打开时的草稿，识别主题、路径与快捷指令中尚未保存的修改。 */
   function settingsDraft() {
-    return JSON.stringify({theme:state.modalTheme,showPositionZ:$('show-position-z').checked,directory:$('experiment-directory').value,
+    return JSON.stringify({showPositionZ:$('show-position-z').checked,directory:$('experiment-directory').value,
       commands:[...$('quick-command-editor').children].map(row=>[row.children[0].value,row.children[1].value])});
   }
   function openSettings() {
     $('show-position-z').checked=state.settings.showPositionZ===true;
     $('experiment-directory').value=state.settings.experimentDirectory||'E:\\Multi_target_localization\\uwb-broadcast-ranging\\test-record';
-    state.modalTheme = state.settings.theme || 'system'; applyTheme(state.modalTheme); $('quick-command-editor').replaceChildren();
+    $('quick-command-editor').replaceChildren();
     for (const q of state.settings.quickCommands || []) addQuickRow(q);
     state.settingsDraftBaseline=settingsDraft();
     text($('settings-feedback'), ''); if (!$('settings-dialog').open) $('settings-dialog').showModal();
@@ -576,8 +587,8 @@
       if (quickCommands.length > 128) throw new Error('最多保存 128 个快捷指令。');
       if (quickCommands.some(q => new TextEncoder().encode(q.command).length > 256 || /[\r\n\0]/.test(q.command))) throw new Error('每条快捷指令不能超过 256 字节，也不能包含换行或空字符。');
       for (const q of quickCommands) if (!q.label) q.label = q.command.slice(0, 22);
-      const patch = { theme: state.modalTheme || state.settings.theme, showPositionZ:$('show-position-z').checked, quickCommands, experimentDirectory:$('experiment-directory').value.trim() };
-      if (api) checkResult(await api.setSettings(patch)); state.settings = { ...state.settings, ...patch }; applyTheme(state.settings.theme); state.quickKey = ''; state.dirty = true;
+      const patch = { showPositionZ:$('show-position-z').checked, quickCommands, experimentDirectory:$('experiment-directory').value.trim() };
+      if (api) checkResult(await api.setSettings(patch)); state.settings = { ...state.settings, ...patch }; state.quickKey = ''; state.dirty = true;
       $('settings-dialog').close(); toast('设置已保存。');
     }, $('save-settings'));
   }
@@ -636,18 +647,16 @@
     requestAnimationFrame(frameLoop);
   }
 
-  $('scan-ports').addEventListener('click', () => openPorts()); $('empty-connect').addEventListener('click', () => openPorts());
+  $('empty-connect').addEventListener('click', () => openPorts());
+  $('scan-ports').addEventListener('click', () => window.UwbDiscovery?.openSerialScan());
+  $('scan-ips').addEventListener('click', () => window.UwbDiscovery?.openIpScan());
+  $('open-ota').addEventListener('click', () => window.UwbOtaDialog?.open(state.snapshot));
   $('port-matrix-connect').addEventListener('click', () => openPorts());
   $('add-port').addEventListener('click', () => openPorts());
   $('dialog-scan').addEventListener('click', e => run(() => scanPorts(false), e.currentTarget));
   $('connect-selected').addEventListener('click', e => run(() => {
     if (!state.selectedPorts.size) throw new Error('请选择至少一个未连接串口。');
-    return connectSelected([...state.selectedPorts], Number($('dialog-baud').value), $('dialog-encoding').value);
-  }, e.currentTarget));
-  $('connect-suggested').addEventListener('click', e => run(async () => {
-    await scanPorts(false); const paths = [...state.selectedPorts];
-    if (!paths.length) { $('ports-dialog').showModal(); toast('没有可自动连接的设备，请手动选择串口。'); return; }
-    await connectSelected(paths, Number($('default-baud').value), 'auto');
+    return connectSelected([...state.selectedPorts], 115200, $('dialog-encoding').value);
   }, e.currentTarget));
   $('network-start').addEventListener('click', () => networkControl('start')); $('network-stop').addEventListener('click', () => networkControl('stop'));
   $('control-scope').addEventListener('change', e => run(async () => { state.settings.scope = e.target.value; if (api) await api.setSettings({ scope: e.target.value }); }));
@@ -670,8 +679,35 @@
   });
   $('choose-experiment-directory').addEventListener('click',e=>run(async()=>{const directory=await api?.chooseExperimentDirectory();if(directory)$('experiment-directory').value=directory;},e.currentTarget));
   $('open-settings').addEventListener('click', openSettings); $('add-quick-command').addEventListener('click', () => addQuickRow()); $('save-settings').addEventListener('click', saveSettings);
-  /** @brief 仅按下和抬起都位于遮罩时关闭；设置有未保存修改时保留弹窗。 */
-  document.querySelectorAll('dialog.modal').forEach(dialog=>{
+  /** @brief 统一为所有模态弹窗提供关闭淡出动画，并支持 ESC 与遮罩点击关闭。 */
+  const nativeDialogClose = HTMLDialogElement.prototype.close;
+  document.querySelectorAll('dialog.modal').forEach(dialog => {
+    let closeTimer = null;
+    dialog.close = function animatedClose(returnValue) {
+      if (!this.open || this.classList.contains('is-closing')) return;
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        nativeDialogClose.call(this, returnValue);
+        return;
+      }
+      this.classList.add('is-closing');
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(closeTimer);
+        this.removeEventListener('animationend', onAnimEnd);
+        this.classList.remove('is-closing');
+        if (this.open) nativeDialogClose.call(this, returnValue);
+      };
+      const onAnimEnd = e => { if (e.target === this) done(); };
+      this.addEventListener('animationend', onAnimEnd);
+      closeTimer = setTimeout(done, 190);
+    };
+    dialog.addEventListener('cancel', event => {
+      event.preventDefault();
+      if (dialog.id === 'ota-dialog' && window.UwbOtaDialog?.isRunning()) return;
+      dialog.close();
+    });
     let pressedOutside=false;
     const outside=event=>{const box=dialog.getBoundingClientRect();return event.target===dialog&&(event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom);};
     dialog.addEventListener('pointerdown',event=>{pressedOutside=event.button===0&&outside(event);});
@@ -681,14 +717,57 @@
       const dismiss=pressedOutside&&outside(event);pressedOutside=false;
       if(!dismiss||!dialog.open)return;
       if(dialog.id==='settings-dialog'&&(settingsDraft()!==state.settingsDraftBaseline||$('save-settings').disabled))return;
+      if(dialog.id==='ota-dialog'&&window.UwbOtaDialog?.isRunning())return;
       dialog.close();
     });
   });
   document.querySelectorAll('.modal-close').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
-  document.querySelectorAll('[data-theme-choice]').forEach(b => b.addEventListener('click', () => { state.modalTheme = b.dataset.themeChoice; applyTheme(state.modalTheme); }));
-  $('settings-dialog').addEventListener('close', () => applyTheme(state.settings.theme || 'system'));
-  $('theme-toggle').addEventListener('click', () => run(() => saveTheme(({ system: 'light', light: 'dark', dark: 'system' })[state.settings.theme || 'system'])));
-  $('theme-select').addEventListener('change', event => run(() => saveTheme(event.target.value)));
+  (() => {
+    const rail = $('theme-rail');
+    const slider = $('theme-slider');
+    if (!rail || !slider) return;
+    let pointer = null, lastPos = 0, lastTime = 0, relaxTimer = null;
+    const relaxThumb = () => { clearTimeout(relaxTimer); rail.style.removeProperty('--squash'); };
+    const posAt = x => {
+      const rect = rail.getBoundingClientRect();
+      return Math.max(0, Math.min(2, (x - rect.left) * 3 / rect.width - 0.5));
+    };
+    slider.addEventListener('input', () => run(() => saveTheme(THEME_MODES[slider.valueAsNumber] || 'system')));
+    slider.addEventListener('pointerdown', e => {
+      if (!e.isPrimary || e.button !== 0 || pointer !== null) return;
+      e.preventDefault();
+      slider.focus({ preventScroll: true });
+      pointer = e.pointerId;
+      lastPos = posAt(e.clientX);
+      lastTime = e.timeStamp;
+      slider.setPointerCapture(pointer);
+    });
+    slider.addEventListener('pointermove', e => {
+      if (e.pointerId !== pointer) return;
+      themeDragging = true;
+      rail.classList.add('dragging');
+      const pos = posAt(e.clientX);
+      const speed = Math.abs(pos - lastPos) / Math.max(8, e.timeStamp - lastTime);
+      rail.style.setProperty('--squash', Math.min(0.21, speed * 10));
+      lastPos = pos;
+      lastTime = e.timeStamp;
+      clearTimeout(relaxTimer);
+      relaxTimer = setTimeout(relaxThumb, 85);
+      applyTheme(THEME_MODES[Math.round(pos)], pos);
+    });
+    const finish = (e, cancelled) => {
+      if (e.pointerId !== pointer) return;
+      pointer = null;
+      themeDragging = false;
+      rail.classList.remove('dragging');
+      relaxThumb();
+      if (cancelled) applyTheme(state.settings.theme || 'system');
+      else run(() => saveTheme(THEME_MODES[Math.round(posAt(e.clientX))]));
+    };
+    slider.addEventListener('pointerup', e => finish(e, false));
+    slider.addEventListener('pointercancel', e => finish(e, true));
+    slider.addEventListener('lostpointercapture', e => finish(e, true));
+  })();
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (state.settings.theme === 'system') applyTheme('system'); });
   $('export-raw').addEventListener('click', () => exportData('raw')); $('export-terminal').addEventListener('click', () => exportData('terminal', state.activePort));
   document.querySelectorAll('[data-nav]').forEach(b=>b.addEventListener('click',()=>window.UwbLocalizationView.selectPage(b.dataset.nav)));
