@@ -149,8 +149,8 @@
     }
     const count=connectedPorts().length;
     text($('port-count'), `${count} 个串口`);
-    text($('capture-status').lastChild, count?`${count} 个串口采集中`:'等待连接');
-    $('capture-status').querySelector('.status-dot').classList.toggle('neutral', count===0);
+    text($('serial-devices-label'), `已连接 ${count} 个串口`);
+    $('serial-status-dot')?.classList.toggle('neutral', count===0);
     const gatewayKey = ports.filter(p=>p.connected&&!['monitor','fault'].includes(p.mode)).map(p=>`${p.path}:${p.nodeId}:${p.mode}`).join('|');
     if (state.gatewayKey !== gatewayKey) {
       state.gatewayKey = gatewayKey; const old = $('gateway').value || state.settings.gateway || '';
@@ -648,6 +648,7 @@
   }
 
   $('empty-connect').addEventListener('click', () => openPorts());
+  $('serial-devices-btn')?.addEventListener('click', () => { const d = $('serial-devices-dialog'); if (d && !d.open) d.showModal(); });
   $('scan-ports').addEventListener('click', () => window.UwbDiscovery?.openSerialScan());
   $('scan-ips').addEventListener('click', () => window.UwbDiscovery?.openIpScan());
   $('wifi-devices-btn').addEventListener('click', () => window.UwbDiscovery?.openWifiDevices());

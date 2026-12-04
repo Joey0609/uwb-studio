@@ -3,17 +3,59 @@
   const $=id=>document.getElementById(id),api=window.uwb,positionCells=window.UwbPositionCells,distanceMatrix=window.UwbDistanceMatrix;
   const make=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e;};
   const main=$('main-content'),overview=$('overview-section'),aggregate=$('aggregate-view'),history=document.querySelector('.history-panel'),terminal=$('terminal-section');
-  const pageContainer=make('div','workspace-pages');main.insertBefore(pageContainer,document.querySelector('.app-footer'));
-  const pages={};for(const key of ['overview','nodes','terminal','localization','file-replay','replay']){const e=make('div','workspace-page');e.dataset.page=key;e.hidden=key!=='overview';pages[key]=e;pageContainer.append(e);}
-  pages.overview.append(overview,history);aggregate.remove();const nodes=make('section','panel summary-panel');
-  const heading=make('div','workspace-toolbar');heading.append(make('div','', '汇总查看'));
-  nodes.append(heading);while(aggregate.children.length>1)nodes.append(aggregate.children[1]);nodes.id='aggregate-view';pages.nodes.append(nodes);pages.terminal.append(terminal);
+  const pageContainer=make('div','workspace-pages');main.append(pageContainer);
+  const pages={};for(const key of ['overview','swarm','netlib','terminal','localization','file-replay','replay']){const e=make('div','workspace-page');e.dataset.page=key;e.hidden=key!=='overview';pages[key]=e;pageContainer.append(e);}
+  aggregate.remove();
+  const nodes=make('section','panel summary-panel');
+  const heading=make('div','workspace-toolbar');heading.append(make('div','','节点汇总与详情'));
+  nodes.append(heading);while(aggregate.children.length>1)nodes.append(aggregate.children[1]);nodes.id='aggregate-view';
+  window.UwbModesView.mountOverview(pages.overview,{aggregatePanel:nodes});
+  window.UwbModesView.mountSwarm(pages.swarm,{overviewSection:overview,historyPanel:history});
+  window.UwbModesView.mountNetlib(pages.netlib);
+  pages.terminal.append(terminal);
   window.UwbReplayView.mount(pages.replay);
   window.UwbFileReplayView?.mount(pages['file-replay'],()=>selectPage('localization'));
   const host=pages.localization;
-  host.innerHTML=`<section class="panel localization-header"><div class="workspace-toolbar"><div><h2>协同定位</h2><span class="section-note" id="location-clock-status" role="status" hidden>跳过时钟检查</span></div><div class="phase-track" id="location-phases"><div data-phase="0"><span>等待开始</span></div><div data-phase="1"><b>01</b><span>静止采集</span></div><div data-phase="2"><b>02</b><span>初始位置</span></div><div data-phase="3"><b>03</b><span>位置修正</span></div></div><div class="section-actions"><select id="location-source" aria-label="定位数据来源"><option value="">选择一个观察串口</option></select><button class="button" id="location-reset" disabled>重置</button><button class="button primary" id="location-start" disabled>开始</button><button class="button primary" id="location-advance">进入移动初始化</button></div></div><p class="location-status" id="location-status" role="alert" hidden></p></section>
-  <div class="location-workspace"><section class="panel location-plot-panel"><div class="section-heading"><div class="heading-inline"><h2>坐标与轨迹</h2><span class="section-note">m · 相对坐标系</span></div><div class="section-actions"><label class="compact-label"><input type="checkbox" id="show-edges" checked>测距连线</label><label class="compact-label"><input type="checkbox" id="show-trail" checked>协同ESKF轨迹</label><label class="compact-label"><input type="checkbox" id="show-raw" checked>原始INS轨迹</label><button class="button small" id="location-fit">适应画面</button></div></div><div class="location-chart-wrap"><canvas id="location-chart" aria-label="节点相对位置及原始和修正轨迹" role="img"></canvas><div class="location-chart-empty" id="location-empty">等待完整距离拓扑</div></div><div class="location-legend" id="location-legend"></div><div class="location-local-wrap" id="location-local-wrap" hidden><h3>原始局部位移</h3><canvas id="location-local-chart" aria-label="各节点未经旋转的原始局部位移轨迹" role="img"></canvas></div></section><section class="panel location-matrix-panel"><div class="section-heading"><div><h2 id="location-matrix-title">静止距离均值</h2></div><span id="location-node-count" class="section-note"></span></div><div class="location-matrix-scroll"><table class="distance-matrix location-matrix" id="location-matrix" aria-label="定位使用的距离矩阵"></table></div><details class="location-technical"><summary>技术详情</summary><pre id="location-technical"></pre></details></section></div>`;
-  let current='overview',snapshot={},manualView=false,view=null,drag=null,sourceKey='',matrixKey='';
+  host.innerHTML=`<section class="panel loc-unified-card"><div class="localization-header"><div class="workspace-toolbar"><div><h2>协同定位</h2><span class="section-note" id="location-clock-status" role="status" hidden>跳过时钟检查</span></div><div class="phase-track" id="location-phases"><div data-phase="0"><span>等待开始</span></div><div data-phase="1"><b>01</b><span>静止采集</span></div><div data-phase="2"><b>02</b><span>初始位置</span></div><div data-phase="3"><b>03</b><span>位置修正</span></div></div><div class="section-actions"><div class="loc-mode-group" role="group" aria-label="定位数据源模式"><button type="button" class="loc-mode-btn active" id="loc-mode-netlib">NetLib</button><button type="button" class="loc-mode-btn" id="loc-mode-swarm">Swarm</button></div><label class="compact-label" id="loc-netlib-poll-wrap">轮询(ms)<input type="number" id="loc-netlib-period" min="200" max="10000" step="100" value="1000" style="width:72px"></label><select id="location-source" aria-label="定位数据来源"><option value="">选择一个观察串口</option></select><button class="button" id="location-reset" disabled>重置</button><button class="button primary" id="location-start" disabled>开始</button><label class="compact-label loc-auto-toggle" title="按论文判据自动进入下一阶段"><input type="checkbox" id="loc-auto-mode">自动模式</label><button class="button primary" id="location-advance">进入移动初始化</button></div></div><p class="location-status" id="location-status" role="alert" hidden></p></div>
+  <div class="lab-metrics" id="loc-metrics"><div class="lab-metric-item"><span class="lab-metric-label">阶段</span><strong class="lab-metric-value" id="loc-kpi-stage">等待开始</strong></div><div class="lab-metric-item accent"><span class="lab-metric-label">定位模式</span><strong class="lab-metric-value" id="loc-kpi-mode">NetLib</strong></div><div class="lab-metric-item"><span class="lab-metric-label">节点数</span><strong class="lab-metric-value" id="loc-kpi-nodes">0</strong></div><div class="lab-metric-item"><span class="lab-metric-label">有效边</span><strong class="lab-metric-value" id="loc-kpi-valid">0</strong></div><div class="lab-metric-item"><span class="lab-metric-label">过期/缺边</span><strong class="lab-metric-value" id="loc-kpi-missing">0</strong></div><div class="lab-metric-item"><span class="lab-metric-label">观察串口</span><strong class="lab-metric-value" id="loc-kpi-port">未选择</strong></div></div>
+  <div class="location-workspace"><div class="location-plot-panel"><div class="section-heading"><div class="heading-inline"><h2>动态拓扑与轨迹</h2><span class="section-note">m · 相对坐标系</span></div><div class="section-actions"><label class="compact-label"><input type="checkbox" id="show-edges" checked>测距连线</label><label class="compact-label"><input type="checkbox" id="show-trail" checked>协同ESKF轨迹</label><label class="compact-label"><input type="checkbox" id="show-raw" checked>原始INS轨迹</label><button class="button small" id="location-fit">适应画面</button></div></div><div class="location-chart-wrap"><canvas id="location-chart" aria-label="节点相对位置及原始和修正轨迹" role="img"></canvas><div class="location-chart-empty" id="location-empty">等待完整距离拓扑</div></div><div class="location-legend" id="location-legend"></div></div><div class="location-matrix-panel"><div class="section-heading"><div><h2 id="location-matrix-title">实时距离矩阵</h2></div><div class="section-actions"><span id="location-matrix-updated" class="section-note">上次更新 —</span><span id="location-node-count" class="section-note"></span><div class="loc-view-tabs"><button type="button" class="loc-view-tab" id="loc-view-list">列表</button><button type="button" class="loc-view-tab active" id="loc-view-matrix">矩阵</button></div></div></div><div class="loc-edge-table-wrap" id="loc-edge-list-wrap" hidden><table class="loc-edge-table"><thead><tr><th>节点对</th><th>距离 (m)</th><th>状态</th></tr></thead><tbody id="loc-edge-tbody"></tbody></table></div><div class="location-matrix-scroll" id="loc-matrix-wrap"><table class="distance-matrix location-matrix" id="location-matrix" aria-label="定位使用的距离矩阵"></table></div></div></div>
+  <div class="loc-bottom-grid"><div class="loc-coord-panel"><div class="section-heading"><h2>节点坐标估计</h2><span class="section-note" id="loc-coord-note">等待定位结果</span></div><div class="loc-coord-wrap"><table class="loc-edge-table"><thead><tr><th>节点</th><th>X (m)</th><th>Y (m)</th><th>Z (m)</th><th>状态</th></tr></thead><tbody id="loc-coord-tbody"></tbody></table></div></div><div class="loc-terminal-panel"><div class="section-heading"><div class="heading-inline"><h2>终端显示</h2><span class="section-note" id="loc-term-port">未选择串口</span></div><div class="section-actions"><select id="loc-term-dir" aria-label="过滤终端方向"><option value="all">全部</option><option value="rx">RX</option><option value="tx">TX</option></select><button type="button" class="button small" id="loc-term-pause">暂停</button><button type="button" class="button small" id="loc-term-clear">清空</button></div></div><div class="loc-terminal-lines terminal-lines" id="loc-terminal-lines" role="log" aria-label="定位页紧凑串口终端" aria-live="off"><div class="terminal-empty">等待串口输出</div></div><form class="command-form loc-command-form" id="loc-command-form"><span class="command-prompt">›</span><input id="loc-command-input" placeholder="输入串口指令…" autocomplete="off" spellcheck="false" aria-label="串口指令"><button class="button primary small" type="submit">发送</button></form></div></div></section>`;
+  let current='overview',snapshot={},manualView=false,view=null,drag=null,sourceKey='',matrixKey='',locMode='netlib',edgeViewMode='matrix',termPaused=false,termKey='';
+  const termCleared=new Set();
+  const termTime=ms=>{const d=new Date(ms||Date.now());return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}.${String(d.getMilliseconds()).padStart(3,'0')}`;};
+  function renderCompactTerminal(data,preferredPath){
+    const ports=data.ports||[];
+    const port=ports.find(p=>p.path===preferredPath)||ports.find(p=>p.connected)||ports[0]||null;
+    const dir=$('loc-term-dir')?.value||'all';
+    $('loc-term-port').textContent=port?`${port.path}${port.connected?'':' · 已断开'}`:'未连接串口';
+    const input=$('loc-command-input'),submit=$('loc-command-form')?.querySelector('button');
+    const canSend=!!(api&&port?.connected);
+    if(input)input.disabled=!canSend;
+    if(submit)submit.disabled=!canSend;
+    $('loc-term-pause').disabled=!port;
+    $('loc-term-clear').disabled=!port;
+    const host=$('loc-terminal-lines');
+    if(!host||termPaused)return;
+    const lines=port?(port.lines||[]).filter(l=>!termCleared.has(`${port.path}:${l.id}`)&&(dir==='all'||l.direction===dir)).slice(-120):[];
+    const key=`${port?.path||''}|${dir}|${lines.map(l=>l.id).join(',')}`;
+    if(key===termKey)return;
+    termKey=key;
+    const atBottom=host.scrollHeight-host.scrollTop-host.clientHeight<36;
+    if(!lines.length){host.replaceChildren(make('div','terminal-empty',port?'暂无匹配输出':'等待串口输出'));return;}
+    const frag=document.createDocumentFragment();
+    for(const l of lines){
+      const d=l.direction==='tx'?'tx':l.direction==='rx'?'rx':'system';
+      const row=make('div',`terminal-line ${d}`);
+      row.append(make('span','line-time',termTime(l.time)),make('span','line-direction',d==='tx'?'TX':d==='rx'?'RX':'·'),make('span','line-text',l.text||''));
+      frag.append(row);
+    }
+    host.replaceChildren(frag);
+    if(atBottom)host.scrollTop=host.scrollHeight;
+  }
+  $('loc-term-dir')?.addEventListener('change',()=>{termKey='';renderCompactTerminal(snapshot,snapshot.localization?.source||$('location-source').value);});
+  $('loc-term-pause')?.addEventListener('click',()=>{termPaused=!termPaused;$('loc-term-pause').textContent=termPaused?'继续':'暂停';if(!termPaused){termKey='';renderCompactTerminal(snapshot,snapshot.localization?.source||$('location-source').value);}});
+  $('loc-term-clear')?.addEventListener('click',()=>{const ports=snapshot.ports||[],p=ports.find(x=>x.path===(snapshot.localization?.source||$('location-source').value))||ports.find(x=>x.connected)||ports[0];if(p)for(const l of p.lines||[])termCleared.add(`${p.path}:${l.id}`);termKey='';renderCompactTerminal(snapshot,p?.path);});
+  $('loc-command-form')?.addEventListener('submit',async e=>{e.preventDefault();const val=$('loc-command-input').value.trim();const ports=snapshot.ports||[],p=ports.find(x=>x.path===(snapshot.localization?.source||$('location-source').value))||ports.find(x=>x.connected);if(!api||!p?.connected||!val)return;$('loc-command-input').value='';await operation(async()=>{await api.send({paths:[p.path],command:val,lineEnding:'crlf'});});});
   const palette=['#6d5ef6','#e49660','#9985ce','#5599bd','#d37b94','#9aaa52','#50b7b2'];
   const point=v=>Array.isArray(v)?v:(v&&typeof v==='object'?[v.x,v.y,v.z]:null);
   const good=p=>p&&Number.isFinite(p[0])&&Number.isFinite(p[1]);
@@ -31,7 +73,9 @@
     window.UwbDropdowns?.closeAll();current=page;main.classList.toggle('replay-active',page==='replay'||page==='file-replay');
     for(const [key,e]of Object.entries(pages)){e.hidden=key!==page;e.inert=key!==page;e.setAttribute('aria-hidden',String(key!==page));}
     for(const b of document.querySelectorAll('[data-nav]')){const active=b.dataset.nav===page;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');}
-    window.scrollTo({top:0});if(page==='localization')draw();
+    window.scrollTo({top:0});
+    if(page==='netlib')void window.UwbModesView?.ensureSwarmStopped(snapshot);
+    if(page==='localization')draw();
     if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
     const newHeight=incoming.getBoundingClientRect().height,easing='cubic-bezier(.16,1,.3,1)';
     outgoing.hidden=false;pageContainer.classList.add('is-transitioning');
@@ -42,14 +86,36 @@
     exit.onfinish=()=>{if(id===transitionId)outgoing.hidden=true;};
     enter.onfinish=()=>{if(id!==transitionId)return;outgoing.hidden=true;pageContainer.classList.remove('is-transitioning');for(const animation of pageAnimations)animation.cancel();pageAnimations.clear();};
   }
+  $('loc-mode-netlib').addEventListener('click',()=>{locMode='netlib';$('loc-mode-netlib').classList.add('active');$('loc-mode-swarm').classList.remove('active');$('loc-kpi-mode').textContent='NetLib';if($('loc-netlib-poll-wrap'))$('loc-netlib-poll-wrap').hidden=snapshot.fileReplay?.active===true;});
+  $('loc-mode-swarm').addEventListener('click',()=>{locMode='swarm';$('loc-mode-swarm').classList.add('active');$('loc-mode-netlib').classList.remove('active');$('loc-kpi-mode').textContent='Swarm';if($('loc-netlib-poll-wrap'))$('loc-netlib-poll-wrap').hidden=true;});
+  $('loc-view-list').addEventListener('click',()=>{edgeViewMode='list';$('loc-view-list').classList.add('active');$('loc-view-matrix').classList.remove('active');$('loc-edge-list-wrap').hidden=false;$('loc-matrix-wrap').hidden=true;});
+  $('loc-view-matrix').addEventListener('click',()=>{edgeViewMode='matrix';$('loc-view-matrix').classList.add('active');$('loc-view-list').classList.remove('active');$('loc-edge-list-wrap').hidden=true;$('loc-matrix-wrap').hidden=false;});
   $('location-source').addEventListener('change',()=>operation(async()=>{await api.localizationAction({action:'source',path:$('location-source').value});view=null;matrixKey='';}));
-  let actionBusy=false;
-  for(const [id,action]of [['location-start','start'],['location-reset','reset'],['location-advance','advance']])$(id).addEventListener('click',async()=>{if(actionBusy)return;actionBusy=true;render(snapshot);try{await operation(async()=>{if(action==='start'&&!snapshot.fileReplay?.active&&!snapshot.localization?.source)await api.localizationAction({action:'source',path:$('location-source').value});const result=await api.localizationAction({action});view=null;matrixKey='';if(result?.filePath){$('location-status').textContent='已保存：'+result.filePath;$('location-status').classList.remove('error');$('location-status').hidden=false;}});}finally{actionBusy=false;if(api)try{render(await api.getSnapshot());}catch(e){showError(e);}else render(snapshot);}});
+  let actionBusy=false,netlibPollActive=false,netlibPollPort=null,netlibWaitingReply=false,netlibSentAt=0,netlibLastLineId=0,netlibTimeoutTimer=null,netlibNextTimer=null,autoAdvanceInFlight=false,autoAdvanceStage=0,lastMatrixUpdatedAt=null;
+  const maxLineId=port=>Math.max(0,...(port?.lines||[]).map(l=>Number(l.id)||0));
+  const isTopoReplyLine=line=>line?.direction==='rx'&&String(line.text||'').trim().startsWith('{')&&String(line.text||'').includes('"edges"');
+  function updateMatrixTimestamp(){const el=$('location-matrix-updated');if(!el)return;if(!lastMatrixUpdatedAt){el.textContent='上次更新 —';return;}const d=new Date(lastMatrixUpdatedAt),t=`${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`,age=Math.max(0,(Date.now()-lastMatrixUpdatedAt)/1000);el.textContent=`上次更新 ${t} · ${age.toFixed(1)}s前`;}
+  setInterval(()=>{if(current==='localization'&&lastMatrixUpdatedAt)updateMatrixTimestamp();},200);
+  function stopNetlibPolling(){netlibPollActive=false;netlibPollPort=null;netlibWaitingReply=false;if(netlibTimeoutTimer){clearTimeout(netlibTimeoutTimer);netlibTimeoutTimer=null;}if(netlibNextTimer){clearTimeout(netlibNextTimer);netlibNextTimer=null;}}
+  async function sendNetlibPoll(portPath,wakeFirst=false){
+    if(!api||!netlibPollActive||!portPath||netlibWaitingReply)return;
+    const p=(snapshot.ports||[]).find(x=>x.path===portPath);
+    netlibLastLineId=maxLineId(p);
+    netlibWaitingReply=true;netlibSentAt=Date.now();
+    if(netlibTimeoutTimer)clearTimeout(netlibTimeoutTimer);
+    netlibTimeoutTimer=setTimeout(()=>{if(!netlibPollActive||netlibPollPort!==portPath)return;netlibWaitingReply=false;void sendNetlibPoll(portPath,false);},5000);
+    try{
+      if(wakeFirst)await api.send({paths:[portPath],command:'wake always',lineEnding:'crlf'});
+      await api.send({paths:[portPath],command:'networktopologytraversalstart json',lineEnding:'crlf'});
+    }catch{}
+  }
+  function startNetlibPolling(portPath){stopNetlibPolling();if(!api||!portPath)return;const periodInput=$('loc-netlib-period');const ms=Math.max(200,Math.min(10000,Number(periodInput?.value)||1000));if(periodInput)periodInput.value=String(ms);netlibPollActive=true;netlibPollPort=portPath;void sendNetlibPoll(portPath,true);}
+  for(const [id,action]of [['location-start','start'],['location-reset','reset'],['location-advance','advance']])$(id).addEventListener('click',async()=>{if(actionBusy)return;actionBusy=true;render(snapshot);try{await operation(async()=>{if(action==='reset'){stopNetlibPolling();autoAdvanceStage=0;}if(action==='start'){autoAdvanceStage=0;if(locMode==='netlib')await window.UwbModesView?.ensureSwarmStopped(snapshot);else if(locMode==='swarm'&&!snapshot.fileReplay?.active){try{await api.control({action:'start',scope:'connected'});}catch{}}if(!snapshot.fileReplay?.active&&!snapshot.localization?.source)await api.localizationAction({action:'source',path:$('location-source').value});}const result=await api.localizationAction({action});if(action==='start'&&locMode==='netlib'&&!snapshot.fileReplay?.active){const pollPath=result?.source||snapshot.localization?.source||$('location-source').value;startNetlibPolling(pollPath);}view=null;matrixKey='';if(result?.filePath){$('location-status').textContent='已保存：'+result.filePath;$('location-status').classList.remove('error');$('location-status').hidden=false;}});}finally{actionBusy=false;if(api)try{render(await api.getSnapshot());}catch(e){showError(e);}else render(snapshot);}});
   $('location-fit').addEventListener('click',()=>{manualView=false;view=null;draw();});$('show-raw').addEventListener('change',draw);$('show-edges').addEventListener('change',draw);$('show-trail').addEventListener('change',draw);
   const canvas=$('location-chart');canvas.addEventListener('wheel',e=>{if(!view)return;e.preventDefault();const factor=e.deltaY>0?1.15:1/1.15;manualView=true;view.span=Math.max(.1,Math.min(1e5,view.span*factor));draw();},{passive:false});
   canvas.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,cx:view?.cx,cy:view?.cy};canvas.setPointerCapture(e.pointerId);});canvas.addEventListener('pointermove',e=>{if(!drag||!view)return;manualView=true;view.cx=drag.cx-(e.clientX-drag.x)*view.span/Math.max(1,canvas.clientWidth-70);view.cy=drag.cy+(e.clientY-drag.y)*view.span/Math.max(1,canvas.clientWidth-70);draw();});canvas.addEventListener('pointerup',()=>drag=null);
   new ResizeObserver(()=>{if(current==='localization')draw();}).observe(canvas);
-  function render(data){window.UwbReplayView.render(data.replay);window.UwbFileReplayView?.render(data.fileReplay);snapshot=data;
+  function render(data){window.UwbModesView?.render(data);window.UwbReplayView.render(data.replay);window.UwbFileReplayView?.render(data.fileReplay);snapshot=data;
     const fileState=data.fileReplay||{},fileMode=fileState.active===true,loc=data.localization||fileState.localization||{},stage=Number(loc.stage)||0;
     $('location-clock-status').hidden=!fileMode||fileState.skipClockCheck!==true;
     const viewNow=fileMode&&Number.isFinite(fileState.now)?fileState.now:Date.now();
@@ -66,7 +132,83 @@
     $('location-advance').textContent=stage===1?'进入移动初始化':stage===2?'进入位置修正':'正在位置修正';
     /** @brief 所有阶段实时矩阵共用总览端口数据；实验均值只用于MDS，不替代实时展示。 */
     const nodes=loc.nodes||[],edges=live.edges;
-    $('location-matrix-title').textContent='实时距离矩阵';
+    const stageNames=['等待开始','静止采集','初始位置','位置修正'];
+    const validEdges=edges.filter(e=>fileMode?distanceMatrix.valid(e,viewNow,viewNow):distanceMatrix.valid(e,data.now));
+    const missingEdges=Math.max(0,edges.length-validEdges.length);
+    $('loc-kpi-stage').textContent=stageNames[stage]||'等待开始';
+    $('loc-kpi-mode').textContent=locMode==='swarm'?'Swarm':'NetLib';
+    $('loc-kpi-nodes').textContent=String(live.nodes.length||nodes.length);
+    $('loc-kpi-valid').textContent=String(validEdges.length);
+    $('loc-kpi-missing').textContent=String(missingEdges);
+    $('loc-kpi-port').textContent=live.source||'未选择';
+    $('loc-mode-netlib').disabled=!!loc.experimentActive;
+    $('loc-mode-swarm').disabled=!!loc.experimentActive;
+    if($('loc-netlib-poll-wrap'))$('loc-netlib-poll-wrap').hidden=fileMode||locMode!=='netlib';
+    if($('loc-netlib-period'))$('loc-netlib-period').disabled=!!loc.experimentActive||busy;
+    if($('loc-auto-mode'))$('loc-auto-mode').disabled=fileMode;
+    const pollPort=(data.ports||[]).find(p=>p.path===netlibPollPort);
+    if(netlibPollActive&&(!loc.experimentActive||fileMode||locMode!=='netlib'||!pollPort?.connected))stopNetlibPolling();
+    else if(netlibPollActive&&netlibWaitingReply&&pollPort){
+      const replied=(pollPort.lines||[]).some(l=>(Number(l.id)||0)>netlibLastLineId&&isTopoReplyLine(l));
+      if(replied){
+        netlibLastLineId=maxLineId(pollPort);
+        netlibWaitingReply=false;
+        if(netlibTimeoutTimer){clearTimeout(netlibTimeoutTimer);netlibTimeoutTimer=null;}
+        const ms=Math.max(200,Math.min(10000,Number($('loc-netlib-period')?.value)||1000));
+        const waitMs=Math.max(0,ms-(Date.now()-netlibSentAt));
+        if(netlibNextTimer)clearTimeout(netlibNextTimer);
+        netlibNextTimer=setTimeout(()=>{if(netlibPollActive)void sendNetlibPoll(netlibPollPort,false);},waitMs);
+      }
+    }
+    const srcPort=fileMode?fileState.port:(data.ports||[]).find(p=>p.path===live.source);
+    lastMatrixUpdatedAt=srcPort?.matrixUpdatedAt||null;
+    updateMatrixTimestamp();
+    if($('loc-auto-mode')?.checked&&!fileMode&&loc.experimentActive&&!busy&&loc.canAdvance&&(stage===1||stage===2)&&!autoAdvanceInFlight&&autoAdvanceStage!==stage){
+      autoAdvanceInFlight=true;autoAdvanceStage=stage;
+      void (async()=>{try{const r=await api.localizationAction({action:'advance'});if(r?.filePath){$('location-status').textContent='已保存：'+r.filePath;$('location-status').classList.remove('error');$('location-status').hidden=false;}view=null;matrixKey='';}catch(e){showError(e);}finally{autoAdvanceInFlight=false;if(api)try{render(await api.getSnapshot());}catch{}}})();
+    }
+
+    const edgeTbody=$('loc-edge-tbody');
+    if(edgeTbody){
+      edgeTbody.replaceChildren();
+      if(!edges.length){
+        const tr=make('tr');const td=make('td','','等待测距数据');td.colSpan=3;td.style.color='var(--muted)';tr.append(td);edgeTbody.append(tr);
+      }else{
+        for(const e of edges){
+          const valid=fileMode?distanceMatrix.valid(e,viewNow,viewNow):distanceMatrix.valid(e,data.now);
+          const tr=make('tr');
+          tr.append(make('td','',`${e.a} ↔ ${e.b}`),make('td','',valid&&Number.isFinite(Number(e.distance))?Number(e.distance).toFixed(3):'—'));
+          const st=make('td');
+          const pill=make('span',`lab-status-pill${valid?'':' warn'}`,valid?'有效':'超时');
+          st.append(pill);tr.append(st);edgeTbody.append(tr);
+        }
+      }
+    }
+
+    const coordTbody=$('loc-coord-tbody');
+    if(coordTbody){
+      coordTbody.replaceChildren();
+      const coordList=nodes.length?nodes:live.nodes;
+      $('loc-coord-note').textContent=`${coordList.length} 个节点`;
+      if(!coordList.length){
+        const tr=make('tr');const td=make('td','','等待节点坐标');td.colSpan=5;td.style.color='var(--muted)';tr.append(td);coordTbody.append(tr);
+      }else{
+        for(const n of coordList){
+          const p=point(n.position);
+          const tr=make('tr');
+          tr.append(
+            make('td','',String(n.id)),
+            make('td','',p&&Number.isFinite(p[0])?p[0].toFixed(3):'—'),
+            make('td','',p&&Number.isFinite(p[1])?p[1].toFixed(3):'—'),
+            make('td','',p&&Number.isFinite(p[2])?p[2].toFixed(3):'—'),
+            make('td','',p?'已定位':'待估计')
+          );
+          coordTbody.append(tr);
+        }
+      }
+    }
+
+    $('location-matrix-title').textContent=edgeViewMode==='list'?'逐边测距':'实时距离矩阵';
     const matrixNodes=live.nodes;
     const positions=positionCells.index(fileMode?fileState.latestPositions:data.latestPositions);
     $('location-node-count').textContent=`${matrixNodes.length} 节点 · ${edges.length} 条边`;
@@ -98,7 +240,8 @@
       cell.querySelector('.cell-unit').textContent='m';
     }
     for(const cell of table.querySelectorAll('[data-position-node]'))positionCells.render(cell,positions.get(cell.dataset.positionNode),viewNow);
-    const diagnostics=loc.diagnostics||{};$('location-technical').textContent=JSON.stringify(diagnostics,null,2);$('location-advance').title=stage===2&&!loc.canAdvance?(diagnostics.lastError||'等待有效移动观测') : '';
+    const diagnostics=loc.diagnostics||{};$('location-advance').title=stage===2&&!loc.canAdvance?(diagnostics.lastError||'等待有效移动观测') : '';
+    renderCompactTerminal(data,live.source);
     if(current==='localization')draw();
   }
   /** @brief 只使用共同坐标系中的可见图层；局部INS原始值不能回退成共同系位置。 */
@@ -132,7 +275,6 @@
     if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)){canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio);}
     const c=canvas.getContext('2d');c.setTransform(ratio,0,0,ratio,0,0);c.clearRect(0,0,w,h);
     const style=getComputedStyle(document.documentElement),muted=style.getPropertyValue('--muted').trim(),line=style.getPropertyValue('--line').trim(),ink=style.getPropertyValue('--text').trim(),surface=style.getPropertyValue('--surface-soft').trim();
-    drawLocalDisplacements(loc);
     const layers=visibleLayers(nodes),all=layers.flatMap(n=>[n.raw,n.ukf,...n.rawTrail,...n.ukfTrail]).filter(good);
     $('location-empty').hidden=all.length>0;
     if(!all.length){$('location-legend').replaceChildren();return;}

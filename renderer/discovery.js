@@ -20,6 +20,29 @@
   let ipCells = [];
   let ipStates = [];
   let ipDevices = new Map();
+  const manualWsDisconnected = new Set();
+  const wsConnectedPaths = new Set();
+
+  async function syncWsConnectedPaths() {
+    if (!api?.getSnapshot) return;
+    try {
+      const snap = await api.getSnapshot();
+      wsConnectedPaths.clear();
+      for (const p of snap?.ports || []) {
+        if (p.connected && typeof p.path === 'string' && /^wss?:\/\//i.test(p.path)) wsConnectedPaths.add(p.path);
+      }
+    } catch {}
+  }
+
+  async function ensureWsConnected(ip) {
+    if (!api?.connect || !ip || manualWsDisconnected.has(ip)) return;
+    const wsPath = `ws://${ip}`;
+    if (wsConnectedPaths.has(wsPath)) return;
+    try {
+      await api.connect({ path: wsPath, baudRate: 115200, encoding: 'utf8' });
+      wsConnectedPaths.add(wsPath);
+    } catch {}
+  }
   let ipScanActive = false;
   let tooltipEl = null;
 
@@ -74,7 +97,8 @@
     if (dot) dot.classList.toggle('neutral', count === 0);
   }
 
-  function renderWifiDeviceList() {
+  async function renderWifiDeviceList() {
+    await syncWsConnectedPaths();
     const host = $('wifi-device-list');
     const summary = $('wifi-list-summary');
     const clearBtn = $('wifi-clear-btn');
@@ -120,6 +144,30 @@
       pill.className = `wifi-status-pill${dev.offline ? ' offline' : ''}`;
       pill.textContent = dev.offline ? '离线' : '在线';
 
+      const wsPath = `ws://${dev.ip}`;
+      const wsConnected = wsConnectedPaths.has(wsPath);
+      const wsBtn = document.createElement('button');
+      wsBtn.type = 'button';
+      wsBtn.className = `button small${wsConnected ? '' : ' primary'}`;
+      wsBtn.textContent = wsConnected ? '断开终端' : '连接终端';
+      wsBtn.disabled = !!dev.offline && !wsConnected;
+      wsBtn.addEventListener('click', async () => {
+        wsBtn.disabled = true;
+        try {
+          if (wsConnectedPaths.has(wsPath)) {
+            manualWsDisconnected.add(dev.ip);
+            await api.disconnect(wsPath);
+            wsConnectedPaths.delete(wsPath);
+          } else {
+            manualWsDisconnected.delete(dev.ip);
+            await api.connect({ path: wsPath, baudRate: 115200, encoding: 'utf8' });
+            wsConnectedPaths.add(wsPath);
+          }
+        } catch {} finally {
+          void renderWifiDeviceList();
+        }
+      });
+
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
       removeBtn.className = 'button icon-button';
@@ -132,12 +180,14 @@
       removeBtn.appendChild(svg);
       removeBtn.addEventListener('click', async () => {
         ipDevices.delete(dev.ip);
+        manualWsDisconnected.add(dev.ip);
+        if (wsConnectedPaths.has(wsPath) && api?.removePort) await api.removePort(wsPath);
         if (api?.removeWifiDevice) await api.removeWifiDevice(dev.ip);
         updateWifiCountBadge();
-        renderWifiDeviceList();
+        void renderWifiDeviceList();
       });
 
-      row.append(main, pill, removeBtn);
+      row.append(main, pill, wsBtn, removeBtn);
       host.appendChild(row);
     }
   }
@@ -459,6 +509,7 @@
         ipDevices.set(ip, device);
         $('ip-scan-found').textContent = `已发现 ${ipDevices.size} 台`;
         updateWifiCountBadge();
+        void ensureWsConnected(ip);
       }
     });
 

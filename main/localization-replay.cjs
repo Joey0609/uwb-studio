@@ -131,8 +131,46 @@ class FileReplay {
     const e=this.engine;if(!e)return;
     const key=pair(a,b);if(e.localization.stage===1)e.localization.ingestDistance({observer:SOURCE,a,b,distance},this.now,!e.pairs.has(key));e.pairs.add(key);
   }
+  ingestNetlibTopology(msg){
+    const e=this.engine;if(!e||!Array.isArray(msg?.edges))return;
+    const validAddr=v=>Number.isInteger(v)&&v>0&&v<0xffffffff;
+    const selfAddr=validAddr(msg.self_addr)?msg.self_addr:null;
+    if(!e.model.self&&selfAddr)e.model.setIdentity(selfAddr,SOURCE,this.now);
+    const observerId=validAddr(e.model.self)?e.model.self:(selfAddr||1);
+    const msgTsUs=Number.isFinite(msg.timestamp_ms)&&msg.timestamp_ms>=0?Math.round(msg.timestamp_ms*1000):0;
+    const baseTus=Math.max((e.netlibLastTus||0)+1,Math.round(this.now*1000),msgTsUs);
+    e.netlibLastTus=baseTus;
+    const seenPosNodes=new Set();
+    for(const edge of msg.edges){
+      if(!edge||edge.location_valid!==true||!Array.isArray(edge.location)||edge.location.length<3)continue;
+      if(!validAddr(edge.target_addr)||seenPosNodes.has(edge.target_addr))continue;
+      const pos=edge.location.slice(0,3).map(Number);
+      if(!pos.every(Number.isFinite))continue;
+      seenPosNodes.add(edge.target_addr);
+      const posEvent={observer:SOURCE,observerId,boot:1,node:edge.target_addr,node_boot:1,t_us:baseTus,position:pos,quality:'receive',protocolVersion:1,clock_ready:true,compat_usable:true};
+      e.positions.ingest(SOURCE,posEvent,this.now);
+      e.localization.ingestPosition(posEvent,this.now);
+    }
+    const posMap=e.localization.stage!==1?new Map(e.positions.samplesForPort(SOURCE).map(s=>[s.node,s.position])):null;
+    for(const edge of msg.edges){
+      if(!edge||!validAddr(edge.src_addr)||!validAddr(edge.target_addr)||edge.src_addr===edge.target_addr)continue;
+      if(!Number.isFinite(edge.distance_m)||edge.distance_m<0)continue;
+      const result=e.model.observe(edge.src_addr,edge.target_addr,edge.distance_m,{time:this.now});
+      if(result?.fresh&&!result.snapshot)this.collect(result.record.node_a,result.record.node_b,result.record.distance_m);
+      if(e.localization.stage!==1){
+        e.localization.ingest({observer:SOURCE,boot:1,a:edge.src_addr,b:edge.target_addr,a_boot:1,b_boot:1,distance:edge.distance_m,t_us:baseTus,ta_us:baseTus,tb_us:baseTus,pa:posMap?.get(edge.src_addr)||null,pb:posMap?.get(edge.target_addr)||null,quality:'receive',protocolVersion:1,clock_ready:true,compat_usable:true},this.now,{countDistance:false});
+      }
+    }
+  }
   receiveLine(bytes){
     const text=bytes.toString('utf8').replace(/\r$/,'');if(!text)return;
+    const trimmed=text.trim();
+    if(trimmed.startsWith('{')){
+      try{
+        const msg=JSON.parse(trimmed);
+        if(msg&&Array.isArray(msg.edges)&&(msg.self_addr!==undefined||msg.edge_count!==undefined)){this.ingestNetlibTopology(msg);return;}
+      }catch{}
+    }
     const e=this.engine;
     if(text.startsWith('@SWARM_POS ')){
       const event=parsePosition(text,SOURCE);if(!event)return;

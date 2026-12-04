@@ -117,6 +117,71 @@ function createLiveFramer(port){return new TelemetryFramer({onLine:bytes=>receiv
   if(frame.gap&&frame.type!==1&&frame.type!==4)return;
   try{for(const result of port.model.ingestFrame(frame))record(port,result);}catch(error){recover(port,error.message);}
 },onError:reason=>recover(port,reason)});}
+function ingestNetlibTopology(port,msg,now=Date.now()){
+  const validAddr=v=>Number.isInteger(v)&&v>0&&v<0xffffffff;
+  const selfAddr=validAddr(msg.self_addr)?msg.self_addr:null;
+  if(!port.nodeId&&selfAddr){
+    port.nodeId=selfAddr;
+    if(!port.model.self)port.model.setIdentity(selfAddr,port.path,now);
+  }
+  const observerId=validAddr(port.nodeId)?port.nodeId:(selfAddr||1);
+  const msgTsUs=Number.isFinite(msg.timestamp_ms)&&msg.timestamp_ms>=0?Math.round(msg.timestamp_ms*1000):0;
+  const baseTus=Math.max((port.netlibLastTus||0)+1,now*1000,msgTsUs);
+  port.netlibLastTus=baseTus;
+  const locActive=experiment.active&&!experiment.finalized&&localization.source===port.path;
+  const seenPosNodes=new Set();
+  for(const edge of msg.edges){
+    if(!edge||edge.location_valid!==true||!Array.isArray(edge.location)||edge.location.length<3)continue;
+    if(!validAddr(edge.target_addr)||seenPosNodes.has(edge.target_addr))continue;
+    const pos=edge.location.slice(0,3).map(Number);
+    if(!pos.every(Number.isFinite))continue;
+    seenPosNodes.add(edge.target_addr);
+    const posEvent={
+      observer:port.path,
+      observerId,
+      boot:1,
+      node:edge.target_addr,
+      node_boot:1,
+      t_us:baseTus,
+      position:pos,
+      quality:'receive',
+      protocolVersion:1,
+      clock_ready:true,
+      compat_usable:true
+    };
+    latestPositions.ingest(port.path,posEvent,now);
+    if(locActive)localization.ingestPosition(posEvent,now);
+  }
+  const posMap=locActive&&localization.stage!==1
+    ?new Map(latestPositions.samplesForPort(port.path).map(s=>[s.node,s.position]))
+    :null;
+  for(const edge of msg.edges){
+    if(!edge||!validAddr(edge.src_addr)||!validAddr(edge.target_addr)||edge.src_addr===edge.target_addr)continue;
+    if(!Number.isFinite(edge.distance_m)||edge.distance_m<0)continue;
+    const obs=port.model.observe(edge.src_addr,edge.target_addr,edge.distance_m,{time:now});
+    if(obs)record(port,obs,now);
+    if(locActive&&localization.stage!==1){
+      localization.ingest({
+        observer:port.path,
+        boot:1,
+        a:edge.src_addr,
+        b:edge.target_addr,
+        a_boot:1,
+        b_boot:1,
+        distance:edge.distance_m,
+        t_us:baseTus,
+        ta_us:baseTus,
+        tb_us:baseTus,
+        pa:posMap?.get(edge.src_addr)||null,
+        pb:posMap?.get(edge.target_addr)||null,
+        quality:'receive',
+        protocolVersion:1,
+        clock_ready:true,
+        compat_usable:true
+      },now,{countDistance:false});
+    }
+  }
+}
 function receiveLine(port,bytes) {
   if(ports.get(port.path)!==port||port.accepting===false)return;
   const text=port.decoder.decode(bytes).replace(/\r$/,'');if(!text)return;
@@ -129,9 +194,23 @@ function receiveLine(port,bytes) {
         if(typeof port.otaWaiter==='function')port.otaWaiter(msg);
         return;
       }
+      if(msg&&Array.isArray(msg.edges)&&(Number.isInteger(msg.self_addr)||Number.isInteger(msg.edge_count))){
+        line(port,text);
+        ingestNetlibTopology(port,msg,Date.now());
+        return;
+      }
     }catch{}
   }
   line(port,text);
+  const netTarget=trimmed.match(/^目标[：:]\s*(\d+)/);
+  if(netTarget){port.netlibPendingTarget=Number(netTarget[1]);port.netlibPendingAt=Date.now();return;}
+  const netDist=trimmed.match(/^距离[：:]\s*(-?\d+(?:\.\d+)?)/);
+  if(netDist&&port.netlibPendingTarget&&port.nodeId&&Date.now()-(port.netlibPendingAt||0)<3000){
+    const obs=port.model.observe(port.nodeId,port.netlibPendingTarget,Number(netDist[1]),{time:Date.now()});
+    port.netlibPendingTarget=null;
+    if(obs)record(port,obs);
+    return;
+  }
   if(text.startsWith('@SWARM_POS ')){
     const event=parsePosition(text,port.path);
     if(event){
@@ -290,20 +369,75 @@ async function probeSerialPort({path:portPath,timeoutMs=750}={}){
   }
   return {ok:false,status:'non-target',path:portPath,reason:'未识别为 ESP32-C6 UWB 设备（未收到 racaddr 应答）'};
 }
+const isWsPath = portPath => typeof portPath === 'string' && /^wss?:\/\//i.test(portPath);
+class WsPortTransport {
+  constructor(portPath) {
+    this.url = /\/ws$/i.test(portPath) ? portPath : `${portPath.replace(/\/+$/, '')}/ws`;
+    this.ws = null;
+    this.handlers = { data: [], error: [], close: [] };
+    this._closedNotified = false;
+  }
+  get isOpen() { return !!this.ws && this.ws.readyState === 1; }
+  on(event, cb) { if (this.handlers[event]) this.handlers[event].push(cb); }
+  _emit(event, arg) { for (const cb of this.handlers[event] || []) cb(arg); }
+  open(cb) {
+    if (typeof WebSocket !== 'function') { cb(new Error('当前运行环境不支持 WebSocket')); return; }
+    let settled = false;
+    const finish = err => { if (!settled) { settled = true; clearTimeout(timer); cb(err || null); } };
+    const ws = new WebSocket(this.url);
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    const timer = setTimeout(() => { try { ws.close(); } catch {} finish(new Error('WebSocket 连接超时')); }, 4000);
+    ws.addEventListener('open', () => finish(null));
+    ws.addEventListener('message', ev => {
+      let buf;
+      if (typeof ev.data === 'string') buf = Buffer.from(ev.data, 'utf8');
+      else if (ev.data instanceof ArrayBuffer) buf = Buffer.from(ev.data);
+      else if (ArrayBuffer.isView(ev.data)) buf = Buffer.from(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
+      else return;
+      if (buf.length) this._emit('data', buf);
+    });
+    ws.addEventListener('error', () => {
+      const err = new Error('WebSocket 连接失败');
+      if (!settled) finish(err);
+      else this._emit('error', err);
+    });
+    ws.addEventListener('close', () => {
+      if (!settled) finish(new Error('WebSocket 连接已关闭'));
+      if (!this._closedNotified) { this._closedNotified = true; this._emit('close'); }
+    });
+  }
+  set(_opts, cb) { cb?.(null); }
+  drain(cb) { cb?.(null); }
+  write(bytes, cb) {
+    if (!this.isOpen) { cb?.(new Error('WebSocket 未连接')); return; }
+    try {
+      const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+      this.ws.send(buf.toString('utf8'));
+      cb?.(null);
+    } catch (e) { cb?.(e); }
+  }
+  close(cb) {
+    try { if (this.ws && this.ws.readyState <= 1) this.ws.close(); } catch {}
+    if (!this._closedNotified) { this._closedNotified = true; this._emit('close'); }
+    cb?.(null);
+  }
+}
 async function connect({path:portPath,baudRate=115200,encoding='auto'}) {
   if(typeof portPath!=='string'||portPath.length>256||!Number.isInteger(baudRate)||baudRate<1200||baudRate>3000000||!['auto','utf8','gbk'].includes(encoding))throw Error('串口参数无效');
-  if(serialReplay.path===portPath&&serialReplay.snapshot().reserved)throw Error('该串口正用于回放发送');
+  const wsMode=isWsPath(portPath);
+  if(!wsMode&&serialReplay.path===portPath&&serialReplay.snapshot().reserved)throw Error('该串口正用于回放发送');
   const existing=ports.get(portPath);
   if(existing?.connected)return {connected:true,path:portPath};
-  const info=available.find(p=>p.path===portPath) || {};
+  const info=wsMode?{kind:'esp'}:(available.find(p=>p.path===portPath) || {});
   const actual=encoding==='auto' ? (info.kind==='stm'?'gbk':'utf8') : encoding;
   const p=existing || {path:portPath,lines:[],delta:[],rxBytes:0,txBytes:0,rawDropped:0,droppedUi:0,model:new Model()};
   if(ports.size>=32&&!existing)throw Error('最多同时管理32个串口');
   p.model.reset();const previousIdentity=p.model.nodes.get(p.model.self);if(previousIdentity){previousIdentity.monitorCapable=false;previousIdentity.passiveCapable=false;previousIdentity.passiveGraph=false;previousIdentity.passiveMaxNodes=null;previousIdentity.passiveReady=null;previousIdentity.passive=null;previousIdentity.mode='unknown';previousIdentity.active=null;}
-  Object.assign(p,{nodeId:null,operation:null,targetMode:p.targetMode||'broadcast',negotiated:false,telemetry:'detecting',kind:info.kind || 'unknown',baudRate,encoding,connected:false,accepting:true,error:'',wantReconnect:true,partial:Buffer.alloc(0),decoder:new TextDecoder(actual==='gbk'?'gb18030':'utf-8')});
+  Object.assign(p,{nodeId:null,operation:null,targetMode:p.targetMode||'broadcast',negotiated:false,telemetry:'detecting',kind:info.kind || 'unknown',baudRate,encoding,connected:false,accepting:true,error:'',wantReconnect:!wsMode,partial:Buffer.alloc(0),decoder:new TextDecoder(actual==='gbk'?'gb18030':'utf-8')});
   latestPositions.resetPort(portPath);
   p.framer=createLiveFramer(p);
-  const device = new SerialPort({path:portPath,baudRate,autoOpen:false,highWaterMark:65536});
+  const device = wsMode ? new WsPortTransport(portPath) : new SerialPort({path:portPath,baudRate,autoOpen:false,highWaterMark:65536});
   p.device=device;
   ports.set(portPath,p);
   p.rawPath=path.join(directory,`${portPath.replace(/[^\w.-]/g,'_')}-${Date.now()}.raw`);
@@ -313,7 +447,7 @@ async function connect({path:portPath,baudRate=115200,encoding='auto'}) {
   device.on('data',chunk=>{if(p.device===device)receive(p,chunk);});
   device.on('error',e=>{p.error=e.message;line(p,e.message,'system');});
   device.on('close',()=>{
-    p.connected=false;if(p.operation?.pending)finishOperation(p,false,'设备已断开，未确认模式');p.raw?.end();void p.recorder?.close();line(p,'串口已断开','system');
+    p.connected=false;if(p.operation?.pending)finishOperation(p,false,'设备已断开，未确认模式');p.raw?.end();void p.recorder?.close();line(p,wsMode?'WebSocket 已断开':'串口已断开','system');
     if(p.wantReconnect){p.reconnectAt=Date.now()+2000;line(p,'设备移除，等待端口重新出现','system');}
   });
   try { await new Promise((resolve,reject)=>device.open(e=>e?reject(e):resolve())); }
@@ -321,7 +455,7 @@ async function connect({path:portPath,baudRate=115200,encoding='auto'}) {
   // 明确释放控制线，应用数据口不负责重启设备。
   await new Promise(resolve=>device.set({dtr:false,rts:false},()=>resolve()));
   p.connected=true;p.connectedAt=Date.now();
-  line(p,`已连接 ${portPath} · ${baudRate} · ${actual}`,'system');
+  line(p,wsMode?`已连接 ${portPath} · WebSocket`:`已连接 ${portPath} · ${baudRate} · ${actual}`,'system');
   setTimeout(()=>{if(p.connected)write(p,'swarm info').catch(()=>{});},200);
   clearTimeout(p.probeTimer);p.probeTimer=setTimeout(()=>{if(p.connected&&p.telemetry==='detecting'){p.telemetry='text';write(p,'swarm status').catch(()=>{});}},1800);
   return {connected:true,path:portPath};
@@ -724,7 +858,7 @@ parentPort.on('message',async ({id,method,args})=>{
 setInterval(()=>{if(experiment.active&&!experiment.finalized)localization.tick();parentPort.postMessage({event:'snapshot',data:snapshot()});},100).unref();
 setInterval(async()=>{
   for(const p of ports.values()){
-    if(!p.wantReconnect||p.connected||p.reconnecting||!p.reconnectAt||Date.now()<p.reconnectAt)continue;
+    if(isWsPath(p.path)||!p.wantReconnect||p.connected||p.reconnecting||!p.reconnectAt||Date.now()<p.reconnectAt)continue;
     p.reconnecting=true;
     try{
       const found=await SerialPort.list();
