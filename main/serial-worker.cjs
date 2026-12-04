@@ -308,9 +308,6 @@ async function probeSerialPort({path:portPath,timeoutMs=750}={}){
     return {ok:false,status:'open-failed',path:portPath,reason:'该串口正用于回放发送'};
   }
   const info=available.find(p=>p.path.toUpperCase()===portPath.toUpperCase())||{path:portPath,kind:'unknown'};
-  if(/eltima|virtual serial/i.test(`${info.manufacturer||''} ${info.friendlyName||''}`)){
-    return {ok:false,status:'non-target',path:portPath,reason:'虚拟对连串口，已跳过'};
-  }
   const probe=new SerialPort({path:portPath,baudRate:115200,autoOpen:false});
   try{
     await new Promise((resolve,reject)=>probe.open(e=>e?reject(e):resolve()));

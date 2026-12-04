@@ -91,12 +91,12 @@
   $('loc-view-list').addEventListener('click',()=>{edgeViewMode='list';$('loc-view-list').classList.add('active');$('loc-view-matrix').classList.remove('active');$('loc-edge-list-wrap').hidden=false;$('loc-matrix-wrap').hidden=true;});
   $('loc-view-matrix').addEventListener('click',()=>{edgeViewMode='matrix';$('loc-view-matrix').classList.add('active');$('loc-view-list').classList.remove('active');$('loc-edge-list-wrap').hidden=true;$('loc-matrix-wrap').hidden=false;});
   $('location-source').addEventListener('change',()=>operation(async()=>{await api.localizationAction({action:'source',path:$('location-source').value});view=null;matrixKey='';}));
-  let actionBusy=false,netlibPollActive=false,netlibPollPort=null,netlibWaitingReply=false,netlibSentAt=0,netlibLastLineId=0,netlibTimeoutTimer=null,netlibNextTimer=null,autoAdvanceInFlight=false,autoAdvanceStage=0,lastMatrixUpdatedAt=null;
+  let actionBusy=false,netlibPollActive=false,netlibPollConfirmedActive=false,netlibPollStartedAt=0,netlibPollPort=null,netlibWaitingReply=false,netlibSentAt=0,netlibLastLineId=0,netlibTimeoutTimer=null,netlibNextTimer=null,autoAdvanceInFlight=false,autoAdvanceStage=0,lastMatrixUpdatedAt=null;
   const maxLineId=port=>Math.max(0,...(port?.lines||[]).map(l=>Number(l.id)||0));
   const isTopoReplyLine=line=>line?.direction==='rx'&&String(line.text||'').trim().startsWith('{')&&String(line.text||'').includes('"edges"');
   function updateMatrixTimestamp(){const el=$('location-matrix-updated');if(!el)return;if(!lastMatrixUpdatedAt){el.textContent='上次更新 —';return;}const d=new Date(lastMatrixUpdatedAt),t=`${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`,age=Math.max(0,(Date.now()-lastMatrixUpdatedAt)/1000);el.textContent=`上次更新 ${t} · ${age.toFixed(1)}s前`;}
   setInterval(()=>{if(current==='localization'&&lastMatrixUpdatedAt)updateMatrixTimestamp();},200);
-  function stopNetlibPolling(){netlibPollActive=false;netlibPollPort=null;netlibWaitingReply=false;if(netlibTimeoutTimer){clearTimeout(netlibTimeoutTimer);netlibTimeoutTimer=null;}if(netlibNextTimer){clearTimeout(netlibNextTimer);netlibNextTimer=null;}}
+  function stopNetlibPolling(){netlibPollActive=false;netlibPollConfirmedActive=false;netlibPollStartedAt=0;netlibPollPort=null;netlibWaitingReply=false;if(netlibTimeoutTimer){clearTimeout(netlibTimeoutTimer);netlibTimeoutTimer=null;}if(netlibNextTimer){clearTimeout(netlibNextTimer);netlibNextTimer=null;}}
   async function sendNetlibPoll(portPath,wakeFirst=false){
     if(!api||!netlibPollActive||!portPath||netlibWaitingReply)return;
     const p=(snapshot.ports||[]).find(x=>x.path===portPath);
@@ -109,7 +109,7 @@
       await api.send({paths:[portPath],command:'networktopologytraversalstart json',lineEnding:'crlf'});
     }catch{}
   }
-  function startNetlibPolling(portPath){stopNetlibPolling();if(!api||!portPath)return;const periodInput=$('loc-netlib-period');const ms=Math.max(200,Math.min(10000,Number(periodInput?.value)||1000));if(periodInput)periodInput.value=String(ms);netlibPollActive=true;netlibPollPort=portPath;void sendNetlibPoll(portPath,true);}
+  function startNetlibPolling(portPath){stopNetlibPolling();if(!api||!portPath)return;const periodInput=$('loc-netlib-period');const ms=Math.max(200,Math.min(10000,Number(periodInput?.value)||1000));if(periodInput)periodInput.value=String(ms);netlibPollActive=true;netlibPollConfirmedActive=false;netlibPollStartedAt=Date.now();netlibPollPort=portPath;void sendNetlibPoll(portPath,true);}
   for(const [id,action]of [['location-start','start'],['location-reset','reset'],['location-advance','advance']])$(id).addEventListener('click',async()=>{if(actionBusy)return;actionBusy=true;render(snapshot);try{await operation(async()=>{if(action==='reset'){stopNetlibPolling();autoAdvanceStage=0;}if(action==='start'){autoAdvanceStage=0;if(locMode==='netlib')await window.UwbModesView?.ensureSwarmStopped(snapshot);else if(locMode==='swarm'&&!snapshot.fileReplay?.active){try{await api.control({action:'start',scope:'connected'});}catch{}}if(!snapshot.fileReplay?.active&&!snapshot.localization?.source)await api.localizationAction({action:'source',path:$('location-source').value});}const result=await api.localizationAction({action});if(action==='start'&&locMode==='netlib'&&!snapshot.fileReplay?.active){const pollPath=result?.source||snapshot.localization?.source||$('location-source').value;startNetlibPolling(pollPath);}view=null;matrixKey='';if(result?.filePath){$('location-status').textContent='已保存：'+result.filePath;$('location-status').classList.remove('error');$('location-status').hidden=false;}});}finally{actionBusy=false;if(api)try{render(await api.getSnapshot());}catch(e){showError(e);}else render(snapshot);}});
   $('location-fit').addEventListener('click',()=>{manualView=false;view=null;draw();});$('show-raw').addEventListener('change',draw);$('show-edges').addEventListener('change',draw);$('show-trail').addEventListener('change',draw);
   const canvas=$('location-chart');canvas.addEventListener('wheel',e=>{if(!view)return;e.preventDefault();const factor=e.deltaY>0?1.15:1/1.15;manualView=true;view.span=Math.max(.1,Math.min(1e5,view.span*factor));draw();},{passive:false});
@@ -147,7 +147,9 @@
     if($('loc-netlib-period'))$('loc-netlib-period').disabled=!!loc.experimentActive||busy;
     if($('loc-auto-mode'))$('loc-auto-mode').disabled=fileMode;
     const pollPort=(data.ports||[]).find(p=>p.path===netlibPollPort);
-    if(netlibPollActive&&(!loc.experimentActive||fileMode||locMode!=='netlib'||!pollPort?.connected))stopNetlibPolling();
+    if(netlibPollActive&&loc.experimentActive)netlibPollConfirmedActive=true;
+    const stalePreStart=netlibPollActive&&!loc.experimentActive&&!netlibPollConfirmedActive&&(Date.now()-netlibPollStartedAt)<3000;
+    if(netlibPollActive&&((!loc.experimentActive&&!stalePreStart)||fileMode||locMode!=='netlib'||!pollPort?.connected))stopNetlibPolling();
     else if(netlibPollActive&&netlibWaitingReply&&pollPort){
       const replied=(pollPort.lines||[]).some(l=>(Number(l.id)||0)>netlibLastLineId&&isTopoReplyLine(l));
       if(replied){
