@@ -608,7 +608,7 @@
     const directory = state.snapshot.recording?.directory;
     const recording = state.snapshot.recording || {}; const recordLabel = [directory || '原始记录由桌面应用保存', recording.error ? `记录异常：${recording.error}` : '', recording.csvDropped ? `CSV 丢弃 ${recording.csvDropped} 条` : ''].filter(Boolean).join(' · ');
     text($('recording-directory'), recordLabel); $('recording-directory').title = recordLabel;
-    text($('settings-recording-directory'), directory || '连接后由桌面应用持续保存。');
+    if ($('settings-recording-directory')) text($('settings-recording-directory'), directory || '连接后由桌面应用持续保存。');
   }
   /** 串口只在主进程采集；此处合并10Hz增量并严格保留每口最新500条。 */
   function acceptSnapshot(snapshot) {

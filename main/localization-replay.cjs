@@ -50,7 +50,7 @@ async function inspectCsv(file){
 }
 /** @brief 仅识别本软件明确版本的操作记录，旧串口回放旁文件不作为可执行操作。 */
 function readJournal(file,info){
-  const sidecar=file+'.session.json';if(!fs.existsSync(sidecar))return null;
+  const sidecar=path.join(path.dirname(file),'session.json');if(!fs.existsSync(sidecar))return null;
   if(fs.statSync(sidecar).size>32*1024*1024)throw Error('操作记录过大');
   let journal;try{journal=JSON.parse(fs.readFileSync(sidecar,'utf8').replace(/^\uFEFF/,''));}catch{throw Error('操作记录JSON损坏');}
   if(journal?.schema!=='uwb-studio-localization-session'||journal.version!==1||typeof journal.source!=='string'||!journal.initial||!Array.isArray(journal.operations)||journal.operations.length>100000)throw Error('操作记录格式或版本无效');

@@ -3,7 +3,6 @@ const {app,BrowserWindow,ipcMain,dialog,Menu,utilityProcess,clipboard,shell} = r
 const fs = require('node:fs');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
-const {createAcquisitionLog} = require('./acquisition-log.cjs');
 const {ReplayFiles,normalizeHistory} = require('./replay-files.cjs');
 const {QUICK_COMMANDS_VERSION,SELECTED_QUICK_COMMANDS,migrateQuickCommands}=require('./quick-commands.cjs');
 if(process.env.UWB_USER_DATA_DIR){fs.mkdirSync(process.env.UWB_USER_DATA_DIR,{recursive:true});app.setPath('userData',process.env.UWB_USER_DATA_DIR);}
@@ -71,12 +70,10 @@ else{
       const next={...settings,fileReplayHistory:files};fs.writeFileSync(settingsPath,JSON.stringify(next,null,2),'utf8');settings=next;
     },showOpenDialog:options=>dialog.showOpenDialog(window,options)});
     const stamp=new Date().toISOString().replace(/[:.]/g,'-');
-    const directory=process.env.UWB_RECORDINGS_DIR||path.join(app.getPath('documents'),'UWB Studio','recordings',stamp);
-    // 主进程先完成建目录，不能依赖子进程异步启动时抢先创建。
-    const acquisitionLog=createAcquisitionLog(directory,message=>{recordingWarning=message;});
+    const directory=process.env.UWB_RECORDINGS_DIR||path.join(settings.experimentDirectory,'recordings',stamp);
+    fs.mkdirSync(directory,{recursive:true});
     worker=utilityProcess.fork(path.join(__dirname,'serial-worker.cjs'),[directory],{serviceName:'UWB串口采集',stdio:'pipe'});
-    worker.stdout?.pipe(acquisitionLog,{end:false});worker.stderr?.pipe(acquisitionLog,{end:false});
-    acquisitionLog.on('error',()=>{worker.stdout?.resume();worker.stderr?.resume();});
+    worker.stdout?.resume();worker.stderr?.resume();
     worker.on('message',message=>{
       if(message.event==='otaProgress'){
         if(window&&!window.isDestroyed())window.webContents.send('uwb:otaProgress',message.data);return;

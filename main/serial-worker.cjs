@@ -95,8 +95,10 @@ function record(port,result,time=Date.now()) {
   if(result.fresh)port.matrixUpdatedAt=time;
   const r=result.record;
   if(result.fresh&&!result.snapshot)collectModelDistance(port,r.node_a,r.node_b,r.distance_m,time);
+  const kind=result.snapshot?'snapshot':'measurement';
+  experiment.recordObservation(time,port.path,r.node_a,r.node_b,r.distance_m,kind);
   if(csvBlocked)csvDropped++;
-  else if(!csv.write([time,port.path,r.node_a,r.node_b,r.distance_m,result.snapshot?'snapshot':'measurement'].join(',')+'\r\n'))csvBlocked=true;
+  else if(!csv.write([time,port.path,r.node_a,r.node_b,r.distance_m,kind].join(',')+'\r\n'))csvBlocked=true;
 }
 function recover(port,reason) {
   port.protocolErrors=(port.protocolErrors||0)+1;port.model.loseSync();
