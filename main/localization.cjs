@@ -137,6 +137,8 @@ class Localization {
   reset() {
     this.stage = 1;
     this.nodeMap = new Map();
+    /** 静止阶段未收到真实位置、带入阶段2后仍使用默认(0,0,0)的节点；收到真实位置后移除。 */
+    this.defaultZeroNodes = new Set();
     this.edgeMap = new Map();
     this.last = new Map();
     this.endpointBoots = new Map();
@@ -217,7 +219,7 @@ class Localization {
   _node(id) {
     id = Number(id) >>> 0;
     if (!this.nodeMap.has(id)) {
-      this.nodeMap.set(id, { id, raw: null, rawTime: null, rawReceivedAt: null, position: null, rawTrail: [], trail: [] });
+      this.nodeMap.set(id, { id, raw: [0, 0, 0], rawTime: null, rawReceivedAt: null, position: null, rawTrail: [], trail: [] });
     }
     return this.nodeMap.get(id);
   }
@@ -316,6 +318,25 @@ class Localization {
     }
     if (event.protocolVersion !== undefined && event.protocolVersion !== 1) return false;
     return (event.clock_ready === true && event.compat_usable === true) || this.options.allowUnmappedReceiveTime === true;
+  }
+
+  /**
+   * 将从静止阶段默认带入(0,0,0)且尚未收到真实位置的节点端点补成(0,0,0)与同步时刻；
+   * 若该节点后续发来真实位置，则保留其真实坐标。
+   */
+  _withDefaultEndpoints(event) {
+    if (this.stage < 2 || !this.defaultZeroNodes.size) return event;
+    const fa = this.defaultZeroNodes.has(event.a) && !finitePosition(event.pa);
+    const fb = this.defaultZeroNodes.has(event.b) && !finitePosition(event.pb);
+    if (!fa && !fb) return event;
+    return {
+      ...event,
+      pa: fa ? [0, 0, 0] : event.pa,
+      pb: fb ? [0, 0, 0] : event.pb,
+      ta_us: fa ? event.t_us : event.ta_us,
+      tb_us: fb ? event.t_us : event.tb_us,
+      compat_usable: event.compat_usable === true || ((fa || finitePosition(event.pa)) && (fb || finitePosition(event.pb)))
+    };
   }
 
   _alignment(event) {
@@ -433,6 +454,9 @@ class Localization {
 
     const a = this._node(event.a);
     const b = this._node(event.b);
+    const realA = finitePosition(event.pa);
+    const realB = finitePosition(event.pb);
+    event = this._withDefaultEndpoints(event);
     let edge = this.edgeMap.get(key);
     if (!edge) {
       edge = { a: Math.min(event.a, event.b), b: Math.max(event.a, event.b), distance: event.distance, sum: 0, count: 0, t_us: event.t_us };
@@ -446,8 +470,9 @@ class Localization {
     const aligned = this._alignment(event);
     if (!aligned) this.diagnostics.unaligned++;
 
-    for (const [node, p, t] of [[a, event.pa, event.ta_us], [b, event.pb, event.tb_us]]) {
-      if (afterOrigin && finitePosition(p) && Number.isFinite(t) && (node.rawTime === null || t > node.rawTime)) {
+    for (const [node, p, t, isReal] of [[a, event.pa, event.ta_us, realA], [b, event.pb, event.tb_us, realB]]) {
+      if (isReal && afterOrigin && finitePosition(p) && Number.isFinite(t) && (node.rawTime === null || t > node.rawTime)) {
+        this.defaultZeroNodes.delete(node.id);
         node.raw = p.slice(0, 3);
         node.rawTime = t;
         node.rawReceivedAt = nowMs;
@@ -505,6 +530,7 @@ class Localization {
     }
     const node = this._node(id);
     if (node.rawTime === null || t > node.rawTime) {
+      this.defaultZeroNodes.delete(id);
       node.raw = p.slice();
       node.rawTime = t;
       node.rawReceivedAt = nowMs;
@@ -761,17 +787,28 @@ class Localization {
       const base = this.preview;
       const ids = base.ids.slice();
       const nodes = ids.map(id => this.nodeMap.get(id));
-      const missing = nodes.filter(node => !finitePosition(node.raw) || !Number.isFinite(node.rawTime));
+      /** 静止阶段未收到真实位置（rawTime为空）的节点，将默认(0,0,0)带入初始位置阶段；收到过位置但无效的节点仍然报错。 */
+      const carriedZero = nodes.filter(node => node.rawTime === null);
+      const missing = nodes.filter(node => !carriedZero.includes(node) && (!finitePosition(node.raw) || !Number.isFinite(node.rawTime)));
       if (missing.length) {
         throw Error(`节点 ${missing.map(node => node.id).join('、')} 尚未收到有效位置，无法设置惯导原点`);
       }
       const expired = nodes.filter(node =>
-        !Number.isFinite(nowMs) || !Number.isFinite(node.rawReceivedAt) ||
-        nowMs < node.rawReceivedAt || nowMs - node.rawReceivedAt > ORIGIN_POSITION_MAX_AGE_MS
+        !carriedZero.includes(node) && (!Number.isFinite(nowMs) || !Number.isFinite(node.rawReceivedAt) ||
+        nowMs < node.rawReceivedAt || nowMs - node.rawReceivedAt > ORIGIN_POSITION_MAX_AGE_MS)
       );
       if (expired.length) {
         throw Error(`节点 ${expired.map(node => node.id).join('、')} 位置已过期或接收时间无效，请等待新位置后设置惯导原点`);
       }
+      const startTime_us = Math.max(0, ...nodes.filter(node => !carriedZero.includes(node)).map(node => node.rawTime),
+        ...[...this.edgeMap.values()].map(edge => edge.t_us));
+      for (const node of carriedZero) {
+        node.raw = [0, 0, 0];
+        node.rawTime = startTime_us;
+        node.rawReceivedAt = nowMs;
+        this.defaultZeroNodes.add(node.id);
+      }
+      this.diagnostics.assumedZeroNodes = carriedZero.map(node => node.id);
       this.baseline = {
         ids,
         distances: base.distances.map(row => row.slice()),
@@ -782,7 +819,7 @@ class Localization {
         referenceArea: base.referenceArea,
         origins: nodes.map(node => node.raw.slice()),
         originTimes: nodes.map(node => node.rawTime),
-        startTime_us: Math.max(...nodes.map(node => node.rawTime), ...[...this.edgeMap.values()].map(edge => edge.t_us))
+        startTime_us
       };
       this.samples = [];
       this.lastPreqIndex = 0;
@@ -846,7 +883,7 @@ class Localization {
     return this.snapshot();
   }
 
-  _snapshotNode(id) {
+  _snapshotNode(id, nowMs = Date.now()) {
     const node = this.nodeMap.get(id);
     const index = this.baseline?.ids.indexOf(id);
     const valid = this.fit && index >= 0 && this.baseline.origins[index];
@@ -857,9 +894,14 @@ class Localization {
     };
     const alignedRaw = valid && node.raw ? transform(node.raw) : null;
     const rawTrail = valid ? node.rawTrail.map(transform) : [];
+    const positionExpired = node.rawTime !== null && Number.isFinite(node.rawReceivedAt) &&
+      Number.isFinite(nowMs) && nowMs - node.rawReceivedAt >= ORIGIN_POSITION_MAX_AGE_MS;
     return {
       id,
+      assumedZero: node.rawTime === null || this.defaultZeroNodes.has(id),
       raw: node.raw?.slice() || null,
+      rawReceivedAt: node.rawReceivedAt,
+      positionExpired,
       position: node.position?.slice() || null,
       localOrigin: (index >= 0 ? this.baseline.origins[index] : null)?.slice() || node.rawTrail[0]?.slice() || null,
       localRawTrail: node.rawTrail.map(p => p.slice()),
@@ -871,7 +913,7 @@ class Localization {
     };
   }
 
-  snapshot() {
+  snapshot(nowMs = Date.now()) {
     const canAdvance = !this.blocked && (this.stage === 1 ? !!this.preview : this.stage === 2 && !!this.fit?.observable);
     const stageText = this.stage === 1
       ? '静止采集：稀疏加权 SMACOF + Huber-IRLS 几何种子恢复'
@@ -882,17 +924,21 @@ class Localization {
         : '协同 ESKF 位置与航向在线修正';
     const status = (this.diagnostics.lastError || stageText) +
       (this.diagnostics.approximateUpdates ? ' · ' + this.diagnostics.alignment : '');
+    const assumedZeroNodes = this.stage === 1
+      ? this._ids().filter(id => this.nodeMap.get(id)?.rawTime === null)
+      : [...this.defaultZeroNodes];
     return {
       stage: this.stage,
       status,
       canAdvance,
       source: this.source,
-      nodes: this._ids().map(id => this._snapshotNode(id)),
+      nodes: this._ids().map(id => this._snapshotNode(id, nowMs)),
       edges: [...this.edgeMap.values()].map(e => ({
         a: e.a, b: e.b, distance: e.distance, mean: e.count ? e.sum / e.count : null, count: e.count, t_us: e.t_us
       })),
       diagnostics: {
         ...this.diagnostics,
+        assumedZeroNodes,
         blocked: this.blocked,
         angles: this.fit?.angles?.slice() || null,
         flip: this.fit?.flip || null

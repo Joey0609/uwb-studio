@@ -241,7 +241,20 @@
       cell.querySelector('.cell-value').textContent=Number.isFinite(d)?d.toFixed(3):'—';
       cell.querySelector('.cell-unit').textContent='m';
     }
-    for(const cell of table.querySelectorAll('[data-position-node]'))positionCells.render(cell,positions.get(cell.dataset.positionNode),viewNow);
+    const locNodeMap=new Map(nodes.map(n=>[String(n.id),n]));
+    for(const cell of table.querySelectorAll('[data-position-node]')){
+      const nodeId=cell.dataset.positionNode;
+      let sample=positions.get(nodeId);
+      if(!sample&&stage===1){
+        sample={node:nodeId,position:[0,0,0],receivedAt:viewNow,port:'静止默认 (0, 0)',status:'fresh'};
+      }else if(!sample&&stage>=2){
+        const locNode=locNodeMap.get(nodeId);
+        if(locNode&&Array.isArray(locNode.raw)&&Number.isFinite(locNode.rawReceivedAt)){
+          sample={node:nodeId,position:locNode.raw,receivedAt:locNode.rawReceivedAt,port:'带入默认 (0, 0)'};
+        }
+      }
+      positionCells.render(cell,sample,viewNow);
+    }
     const diagnostics=loc.diagnostics||{};$('location-advance').title=stage===2&&!loc.canAdvance?(diagnostics.lastError||'等待有效移动观测') : '';
     renderCompactTerminal(data,live.source);
     if(current==='localization')draw();

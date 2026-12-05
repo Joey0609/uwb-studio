@@ -1,6 +1,6 @@
 {
   "name": "uwb-studio",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "UWB广播测距多串口工作台",
   "private": true,
   "main": "main/main.cjs",
