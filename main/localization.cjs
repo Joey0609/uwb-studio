@@ -134,6 +134,39 @@ class Localization {
     this.reset();
   }
 
+  setOptions(opts = {}) {
+    if (!opts || typeof opts !== 'object') return this.snapshot();
+    const clamp = (v, min, max, fallback) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Math.max(min, Math.min(max, n)) : fallback;
+    };
+    this.options.sigmaRange = clamp(opts.sigmaRange, 0.01, 10, this.options.sigmaRange);
+    this.options.sigmaInc = clamp(opts.sigmaInc, 0.0001, 5, this.options.sigmaInc);
+    this.options.huberK = clamp(opts.huberK, 0.3, 10, this.options.huberK);
+    this.options.nisGate = clamp(opts.nisGate, 1, 100, this.options.nisGate);
+    this.options.sigmaGateDeg = clamp(opts.sigmaGateDeg, 5, 180, this.options.sigmaGateDeg);
+    if (opts.alignmentMs !== undefined) {
+      this.options.alignment_us = Math.round(clamp(opts.alignmentMs, 20, 2000, this.options.alignment_us / 1000) * 1000);
+    }
+    if (this.eskf) {
+      this.eskf.sigmaRange = this.options.sigmaRange;
+      this.eskf.V = this.options.sigmaRange * this.options.sigmaRange;
+      this.eskf.sigmaInc = this.options.sigmaInc;
+      this.eskf.nisGate = this.options.nisGate;
+      const s2 = this.options.sigmaInc * this.options.sigmaInc;
+      for (let axis = 0; axis < 2; axis++) {
+        const off = axis * this.eskf.n;
+        for (let i = 0; i < this.eskf.n; i++) {
+          for (let j = 0; j < this.eskf.n; j++) {
+            this.eskf.Qworld[off + i][off + j] = s2 * (i === j ? 2 : 1);
+          }
+        }
+      }
+      this.eskf.Q = sym(mul(mul(transpose(this.eskf.T), this.eskf.Qworld), this.eskf.T));
+    }
+    return this.snapshot();
+  }
+
   reset() {
     this.stage = 1;
     this.nodeMap = new Map();
@@ -145,6 +178,7 @@ class Localization {
     this.endpointEpochs = new Map();
     this.observerBoot = null;
     this.blocked = false;
+    this.correctionPaused = false;
     this.samples = [];
     this.lastPreqIndex = 0;
     this.prequentialState = { blocks: 0, edges: 0, sumGap: 0 };
@@ -674,6 +708,7 @@ class Localization {
 
   /** Stage 3：记录异步测距边（保留原始逐边样本，供协同 ESKF 逐边卡方更新）。 */
   _queueCorrection(event) {
+    if (this.correctionPaused) return;
     const ids = this.baseline.ids;
     const i = ids.indexOf(event.a);
     const j = ids.indexOf(event.b);
@@ -707,7 +742,7 @@ class Localization {
 
   /** Stage 3 定时结算：用 3(N-1) 维协同 ESKF 执行惯导增量预测与逐边异步卡方门限更新。 */
   tick(nowMs = Date.now()) {
-    if (this.stage !== 3 || this.blocked || !this.eskf) return this._result();
+    if (this.stage !== 3 || this.blocked || this.correctionPaused || !this.eskf) return this._result();
     const batch = this.ukfWindow.take(nowMs);
     if (!batch) return this._result();
     const pendingRanges = this.pendingStage3Ranges.splice(0);
@@ -781,7 +816,7 @@ class Localization {
     return this._result();
   }
 
-  advance(nowMs = Date.now()) {
+  advance(nowMs = Date.now(), options = {}) {
     if (this.blocked) return this.snapshot();
     if (this.stage === 1 && this.preview) {
       const base = this.preview;
@@ -844,9 +879,17 @@ class Localization {
       this.diagnostics.model = '手性保持异步冷启动：等待有效移动激励';
     } else if (this.stage === 2) {
       this._fit();
-      if (this.fit?.observable) {
+      if (this.fit?.observable || options.force === true) {
         const ids = this.baseline.ids;
-        const winner = this.fit.branches[this.fit.winnerIndex];
+        const winner = this.fit
+          ? this.fit.branches[this.fit.winnerIndex]
+          : {
+              P: this.baseline.positions.map(p => p.slice()),
+              theta: new Array(ids.length).fill(0),
+              Jeta: [],
+              Jtheta: [],
+              wIrls: []
+            };
         const latestLocalDisp = ids.map((id, k) => {
           const node = this.nodeMap.get(id);
           const origin = this.baseline.origins[k];
@@ -875,12 +918,34 @@ class Localization {
         });
 
         this.stage = 3;
+        this.correctionPaused = false;
         this.diagnostics.handoffStatus = this.handoff.status;
         this.diagnostics.model = `统一 ${3 * (ids.length - 1)} 维二维协同 ESKF（${this.handoff.status}）`;
         this.diagnostics.lastError = null;
       }
     }
     return this.snapshot();
+  }
+
+  setCorrectionPaused(paused, nowMs = Date.now()) {
+    if (this.stage !== 3 || (this.correctionPaused && !paused)) return this.snapshot(nowMs);
+    this.correctionPaused = Boolean(paused);
+    this.pendingStage3Ranges = [];
+    this.ukfWindow.reset(nowMs);
+    if (!this.correctionPaused && this.baseline) {
+      const ids = this.baseline.ids;
+      this.previousRaw = ids.map((id, i) => this.nodeMap.get(id)?.raw?.slice() || this.previousRaw?.[i] || [0, 0, 0]);
+      this.previousRawTimes = ids.map((id, i) => {
+        const t = this.nodeMap.get(id)?.rawTime;
+        return Number.isFinite(t) ? t : (this.previousRawTimes?.[i] ?? 0);
+      });
+      this.diagnostics.model = `统一 ${3 * (ids.length - 1)} 维二维协同 ESKF（${this.handoff?.status || 'ready'}）`;
+    } else if (this.correctionPaused) {
+      this.diagnostics.ukfPendingEdges = 0;
+      this.diagnostics.ukfPendingSamples = 0;
+      this.diagnostics.model = '位置修正已停止（请点击重置）';
+    }
+    return this.snapshot(nowMs);
   }
 
   _snapshotNode(id, nowMs = Date.now()) {
@@ -921,7 +986,9 @@ class Localization {
         ? (this.fit?.observable
           ? '手性保持初始化已收敛，可一致交接至协同 ESKF'
           : `移动初始化：${this.samples.length} 条异步测距，等待可观性及因果证据`)
-        : '协同 ESKF 位置与航向在线修正';
+        : this.correctionPaused
+          ? '位置修正已停止（请点击重置）'
+          : '协同 ESKF 位置与航向在线修正';
     const status = (this.diagnostics.lastError || stageText) +
       (this.diagnostics.approximateUpdates ? ' · ' + this.diagnostics.alignment : '');
     const assumedZeroNodes = this.stage === 1
@@ -931,7 +998,16 @@ class Localization {
       stage: this.stage,
       status,
       canAdvance,
+      correctionPaused: this.correctionPaused,
       source: this.source,
+      options: {
+        sigmaRange: this.options.sigmaRange,
+        sigmaInc: this.options.sigmaInc,
+        huberK: this.options.huberK,
+        nisGate: this.options.nisGate,
+        sigmaGateDeg: this.options.sigmaGateDeg,
+        alignmentMs: Math.round(this.options.alignment_us / 1000)
+      },
       nodes: this._ids().map(id => this._snapshotNode(id, nowMs)),
       edges: [...this.edgeMap.values()].map(e => ({
         a: e.a, b: e.b, distance: e.distance, mean: e.count ? e.sum / e.count : null, count: e.count, t_us: e.t_us

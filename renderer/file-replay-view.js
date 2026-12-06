@@ -10,6 +10,7 @@
     if(!mounted)return;
     const available=typeof api?.fileReplayAction==='function',playing=state.state==='playing',paused=state.state==='paused',locked=playing||paused,loc=state.localization||{};
     $('file-replay-open').disabled=busy||!available||locked;
+    if($('file-replay-open-folder'))$('file-replay-open-folder').disabled=busy||!available||locked;
     for(const item of $('file-replay-history').querySelectorAll('button'))item.disabled=$('file-replay-open').disabled;
     $('file-replay-toggle').disabled=busy||!available||!state.file;
     $('file-replay-toggle').textContent=playing?'暂停':paused?'继续':'播放';
@@ -18,8 +19,9 @@
     $('file-replay-speed').disabled=busy||!available;
     $('file-replay-automatic').disabled=busy||!available||!state.operationsAvailable||locked;
     $('file-replay-skip-clock').disabled=busy||!available||!state.file||locked;
-    $('file-replay-advance').disabled=busy||!available||!state.active||state.automatic||!loc.canAdvance||Number(loc.stage)>=3;
-    $('file-replay-advance').textContent=Number(loc.stage)>=2?'进入位置修正':'进入初始位置';
+    const stage=Number(loc.stage)||0;
+    $('file-replay-advance').disabled=busy||!available||!state.active||state.automatic||(stage<2&&!loc.canAdvance)||(stage>=3&&!!loc.correctionPaused);
+    $('file-replay-advance').textContent=stage>=3?(loc.correctionPaused?'已停止位置修正':'停止位置修正'):stage>=2?'进入位置修正':'进入初始位置';
     $('file-replay-results').disabled=!state.active;
   }
   async function action(action,extra={}){
@@ -30,12 +32,14 @@
   }
   function mount(host,onResults){
     showResults=onResults||showResults;
-    host.innerHTML=`<section class="panel serial-replay-panel file-replay-panel"><div class="section-heading"><h2>文件回放</h2><span class="serial-replay-state" id="file-replay-state" role="status">未选择文件</span></div><div class="serial-replay-file"><span id="file-replay-file" class="serial-replay-filename">未选择文件</span><button class="button" id="file-replay-open">选择CSV</button></div><div class="serial-replay-history" id="file-replay-history" aria-label="文件回放历史" hidden></div><div class="serial-replay-actions file-replay-actions"><button class="button primary" id="file-replay-toggle">播放</button><button class="button" id="file-replay-stop">停止</button><label class="serial-replay-speed">倍速<select id="file-replay-speed" aria-label="文件回放倍速"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="20">20×</option></select></label><span id="file-replay-progress" class="serial-replay-progress">0 / 0 块 · 0:00</span></div><progress id="file-replay-meter" class="serial-replay-meter" value="0" max="1" aria-label="文件回放进度"></progress><div class="file-replay-stage-controls"><label class="serial-replay-follow"><input type="checkbox" id="file-replay-automatic">自动重放操作</label><span class="section-note" id="file-replay-operations"></span><label class="serial-replay-follow"><input type="checkbox" id="file-replay-skip-clock">跳过时钟检查</label><span class="section-note" id="file-replay-clock-status" role="status" hidden>已跳过时钟检查</span><button class="button" id="file-replay-advance">进入初始位置</button><button class="button" id="file-replay-results">定位结果</button><button class="button" id="file-replay-close">关闭文件</button></div><p id="file-replay-error" role="alert" class="serial-replay-error" hidden></p></section><section class="panel serial-replay-output"><div class="section-heading"><h2>回放记录</h2><span class="section-note" id="file-replay-stage"></span></div><div class="serial-replay-log" id="file-replay-log" role="log" aria-label="文件回放记录"><table><thead><tr><th>时间</th><th>类型</th><th>内容</th></tr></thead><tbody id="file-replay-lines"></tbody></table></div></section>`;
+    host.innerHTML=`<section class="panel serial-replay-panel file-replay-panel"><div class="section-heading"><h2>文件回放</h2><span class="serial-replay-state" id="file-replay-state" role="status">未选择文件</span></div><div class="serial-replay-file"><span id="file-replay-file" class="serial-replay-filename">未选择文件</span><button class="button" id="file-replay-open-folder">选择文件夹</button><button class="button" id="file-replay-open">选择CSV</button></div><div class="serial-replay-history" id="file-replay-history" aria-label="文件回放历史" hidden></div><div class="serial-replay-actions file-replay-actions"><button class="button primary" id="file-replay-toggle">播放</button><button class="button" id="file-replay-stop">停止</button><label class="serial-replay-speed">倍速<select id="file-replay-speed" aria-label="文件回放倍速"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="20">20×</option></select></label><span id="file-replay-progress" class="serial-replay-progress">0 / 0 块 · 0:00</span></div><progress id="file-replay-meter" class="serial-replay-meter" value="0" max="1" aria-label="文件回放进度"></progress><div class="file-replay-stage-controls"><label class="serial-replay-follow"><input type="checkbox" id="file-replay-automatic">自动重放操作</label><span class="section-note" id="file-replay-operations"></span><label class="serial-replay-follow"><input type="checkbox" id="file-replay-skip-clock">跳过时钟检查</label><span class="section-note" id="file-replay-clock-status" role="status" hidden>已跳过时钟检查</span><button class="button" id="file-replay-advance">进入初始位置</button><button class="button" id="file-replay-results">定位结果</button><button class="button" id="file-replay-close">关闭文件</button></div><p id="file-replay-error" role="alert" class="serial-replay-error" hidden></p></section><section class="panel serial-replay-output"><div class="section-heading"><h2>回放记录</h2><span class="section-note" id="file-replay-stage"></span></div><div class="serial-replay-log" id="file-replay-log" role="log" aria-label="文件回放记录"><table><thead><tr><th>时间</th><th>类型</th><th>内容</th></tr></thead><tbody id="file-replay-lines"></tbody></table></div></section>`;
     mounted=true;
     $('file-replay-open').addEventListener('click',()=>action('open'));
+    $('file-replay-open-folder')?.addEventListener('click',()=>action('openFolder'));
     $('file-replay-history').addEventListener('click',event=>{const item=event.target.closest('button[data-file]');if(item&&!item.disabled)action('history',{file:item.dataset.file});});
     $('file-replay-toggle').addEventListener('click',()=>action(state.state==='playing'?'pause':state.state==='paused'?'continue':'start'));
-    for(const name of ['stop','close','advance'])$('file-replay-'+name).addEventListener('click',()=>action(name));
+    for(const name of ['stop','close'])$('file-replay-'+name).addEventListener('click',()=>action(name));
+    $('file-replay-advance').addEventListener('click',()=>action(Number(state.localization?.stage)===3?'toggleCorrection':'advance'));
     $('file-replay-speed').addEventListener('change',()=>action('speed',{speed:Number($('file-replay-speed').value)}));
     $('file-replay-automatic').addEventListener('change',()=>action('automatic',{enabled:$('file-replay-automatic').checked}));
     $('file-replay-skip-clock').addEventListener('change',()=>action('clockCheck',{skip:$('file-replay-skip-clock').checked}));
@@ -44,14 +48,10 @@
   }
   function render(data){
     if(!mounted)return;state=data||{};
-    const history=state.history||[],next=JSON.stringify(history.map(item=>item.file));
-    if(next!==historyKey){historyKey=next;const fragment=document.createDocumentFragment();
-      for(const item of history){const button=document.createElement('button');button.type='button';button.className='button serial-replay-history-item';button.textContent=item.fileName;button.dataset.file=item.file;fragment.append(button);}
-      $('file-replay-history').replaceChildren(fragment);$('file-replay-history').hidden=!history.length;
-    }
-    for(const button of $('file-replay-history').querySelectorAll('button'))button.classList.toggle('selected',button.dataset.file.toLowerCase()===String(state.file||'').toLowerCase());
+    $('file-replay-history').replaceChildren();$('file-replay-history').hidden=true;
     $('file-replay-state').textContent=labels[state.state]||labels.idle;$('file-replay-state').classList.toggle('running',state.state==='playing');
-    $('file-replay-file').textContent=state.fileName||String(state.file||'').split(/[\\/]/).pop()||'未选择文件';$('file-replay-file').title=state.file||'';
+    const fileParts=String(state.file||'').split(/[\\/]/).filter(Boolean);
+    $('file-replay-file').textContent=fileParts.length>=2?fileParts.slice(-2).join(' / '):(state.fileName||fileParts.pop()||'未选择文件');$('file-replay-file').title=state.file||'';
     const index=Number(state.index)||0,total=Number(state.total)||0;
     $('file-replay-progress').textContent=`${index.toLocaleString()} / ${total.toLocaleString()} 块 · ${time(state.position)} / ${time(state.duration)}`;
     $('file-replay-meter').max=Math.max(1,total);$('file-replay-meter').value=index;

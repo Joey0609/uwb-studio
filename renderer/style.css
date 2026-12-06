@@ -120,11 +120,14 @@
 .dropdown-tick{display:inline-flex;align-items:center;justify-content:center}.dropdown-tick svg{width:15px;height:15px}
 
 /* 原始位置对角线：与距离区分，颜色变量兼容浅色及深色主题。 */
-:root{--position-bg:#eaf4ff;--position-ink:#244d72;--position-muted:#4e6984}
-:root[data-theme=dark]{--position-bg:#203b50;--position-ink:#d8ecff;--position-muted:#aec9df}
-.distance-matrix td.latest-position-cell{background:var(--position-bg);color:var(--position-ink);padding:9px 10px;pointer-events:auto;vertical-align:top;font-size:11px;line-height:1.45}
-.position-xyz{display:grid;gap:0;min-width:108px;justify-items:center}
-.position-axis{display:flex;justify-content:center;align-items:baseline;gap:8px}
+:root{--position-bg:#eaf4ff;--position-ink:#244d72;--position-muted:#4e6984;--stale-bg:#fef9c3;--stale-ink:#713f12}
+:root[data-theme=dark]{--position-bg:#203b50;--position-ink:#d8ecff;--position-muted:#aec9df;--stale-bg:rgba(234,179,8,.16);--stale-ink:#fde047}
+.distance-matrix td.latest-position-cell{background:var(--position-bg);color:var(--position-ink);padding:4px 3px;pointer-events:auto;vertical-align:middle;font-size:11px;line-height:1.25;transition:background-color .2s ease}
+.distance-matrix td.latest-position-cell[data-position-status=stale],.distance-matrix td.latest-position-cell[data-position-status=disconnected]{background:var(--stale-bg);color:var(--stale-ink)}
+.location-matrix td.stale-measurement{background:var(--stale-bg)}
+.location-matrix td.stale-measurement .cell-value,.location-matrix td.stale-measurement .cell-unit{color:var(--stale-ink);opacity:1}
+.position-xyz{display:grid;gap:1px;min-width:0;justify-items:center}
+.position-axis{display:flex;justify-content:center;align-items:baseline;gap:4px}
 .position-axis.cell-value{line-height:1.15}
 .position-number{font-variant-numeric:tabular-nums;white-space:nowrap}
 .position-time{font-size:11px;color:var(--position-muted);margin-top:3px;overflow-wrap:anywhere}
@@ -335,9 +338,9 @@
 /* 顶部串口连接管理弹窗 */
 .serial-list-modal{width:min(800px,92vw)}
 .serial-list-body{padding:0 24px;max-height:60vh;overflow-y:auto}
-.serial-list-modal .port-strip{flex-wrap:wrap;overflow-x:visible;padding:2px 2px 10px}
-.serial-list-modal .port-card{flex:1 1 240px;max-width:none}
-.serial-list-modal .add-port{flex:1 1 160px}
+.serial-list-modal .port-strip{display:flex;flex-direction:column;flex-wrap:nowrap;gap:10px;overflow-x:visible;padding:2px 2px 10px}
+.serial-list-modal .port-card{flex:none;width:100%;min-width:0;max-width:none}
+.serial-list-modal .add-port{flex:none;width:100%;min-width:0;min-height:54px;flex-direction:row}
 
 /* 定位页顶部单行紧凑排布与一体化三段卡片（横向分割线 + 紧凑主画布/矩阵） */
 .loc-unified-card{overflow:hidden;margin-bottom:8px}
@@ -349,6 +352,14 @@
 .loc-unified-card .section-heading{min-height:26px;margin-bottom:6px}
 .loc-unified-card .location-chart-wrap{flex:1 1 auto;height:clamp(260px,calc(100vh - 420px),388px);min-height:250px}
 .loc-unified-card .location-matrix-scroll,.loc-unified-card .loc-edge-table-wrap{flex:1 1 auto;height:clamp(260px,calc(100vh - 420px),388px);max-height:none;min-height:250px}
+.loc-unified-card .location-matrix-scroll{overflow:hidden}
+.loc-unified-card .location-matrix{width:100%;min-width:0;height:100%;table-layout:fixed}
+.loc-unified-card .location-matrix th:first-child{width:70px;min-width:0}
+.loc-unified-card .location-matrix thead th{height:30px;padding:4px 2px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.loc-unified-card .location-matrix tbody th,.loc-unified-card .location-matrix tbody td{height:auto;min-width:0;padding:4px 2px;font-size:11px}
+.loc-unified-card .location-matrix .cell-value{font-size:clamp(11px,1.05vw,15px);line-height:1.2}
+.loc-unified-card .location-matrix .cell-unit{font-size:11px;margin-top:1px;line-height:1.1}
+.loc-unified-card .position-axis.cell-value{font-size:clamp(11px,.95vw,13px)}
 .loc-unified-card .location-legend{margin:8px 0 0}
 .loc-unified-card .location-legend:empty{display:none}
 @media(max-width:1050px){

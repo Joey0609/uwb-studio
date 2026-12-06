@@ -598,12 +598,13 @@ async function saveExport({type,path:portPath,destination}) {
   return {filePath:destination};
 }
 /** @brief 开始才采集；重置成功保存原始CSV后回到等待阶段。 */
-async function localizationAction({action,path:source,destination}={}){
+async function localizationAction({action,path:source,destination,force,options}={}){
   if(fileReplayChanging)throw Error('文件回放操作进行中，请稍后再试');
   if(fileReplay.snapshot().active){
-    if(action==='advance')return fileReplayAction({action:'advance'});
+    if(action==='advance'||action==='toggleCorrection')return fileReplayAction({action,force});
     if(action==='reset')return fileReplayAction({action:'close'});
     if(action==='start')return fileReplayAction({action:'start'});
+    if(action==='setOptions'){fileReplay.engine?.localization?.setOptions(options);return fileReplay.snapshot();}
     if(action==='source')throw Error('请先关闭文件回放，再切换实时来源');
     throw Error('文件回放操作无效');
   }
@@ -636,12 +637,20 @@ async function localizationAction({action,path:source,destination}={}){
         for(const sample of latestPositions.samplesForPort(localization.source))if(ids.has(sample.node))
           localization.ingestPosition({...sample,observer:localization.source,quality:'receive'},sample.receivedAt);
       }
-      localization.advance(boundary.at_ms);
+      localization.advance(boundary.at_ms,{force:force===true});
     }catch(error){failure=error;}
     const success=!failure&&localization.stage>boundary.stageBefore;
     await experiment.recordOperation('advance',{...boundary,success,stageAfter:localization.stage,
       ...(!success?{error:failure?.message||localization.snapshot().diagnostics.lastError||'当前阶段尚不能推进'}:{})});
     if(failure)throw failure;
+  }else if(action==='toggleCorrection'){
+    if(!experiment.active||experiment.finalized)throw Error('请先开始实验');
+    if(localization.stage!==3)throw Error('当前尚未进入位置修正阶段');
+    localization.setCorrectionPaused(!localization.correctionPaused,Date.now());
+  }else if(action==='setOptions'){
+    localization.setOptions(options);
+  }else if(action==='discard'){
+    const result=await experiment.discard();modelDistancePairs.clear();clearLocationTimes(localization.source);return result;
   }else if(action==='reset'){
     const result=await experiment.reset(destination);modelDistancePairs.clear();clearLocationTimes(localization.source);return result;
   }else throw Error('定位操作无效');

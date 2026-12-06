@@ -191,10 +191,10 @@ class FileReplay {
   }
   /** @brief 回放使用记录时钟结算UKF，播放倍速与暂停不会改变计算时基。 */
   advanceClock(time){if(Number.isFinite(time)&&time>=this.now){this.engine.localization.tick(time);this.now=time;}}
-  advance(){
+  advance(force=false){
     const e=this.engine;if(!e)throw Error('请先选择文件');
     if(e.localization.stage===1){const ids=new Set(e.localization.snapshot().nodes.map(node=>node.id));for(const sample of e.positions.samplesForPort(SOURCE))if(ids.has(sample.node))e.localization.ingestPosition({...sample,observer:SOURCE,quality:'receive'},sample.receivedAt);}
-    return e.localization.advance(this.now);
+    return e.localization.advance(this.now,{force});
   }
   /** @brief 仅重放成功的定位阶段操作；串口控制、失败操作及结束动作只作为审计记录。 */
   operationsThrough(count){
@@ -203,7 +203,7 @@ class FileReplay {
       const op=operations[this.opIndex++];if(!op.success)continue;
       this.advanceClock(op.at_ms);
       if(op.action==='advance'){
-        const result=this.advance();
+        const result=this.advance(true);
         if(result.stage!==op.stageAfter)throw Error(`回放阶段未达到记录状态：期望${op.stageAfter}，实际${result.stage}`);
         this.log('定位阶段：'+result.stage);
       }
@@ -235,7 +235,12 @@ class FileReplay {
       if(typeof args.enabled!=='boolean'||(args.enabled&&!this.journal))throw Error('此文件没有有效操作记录');this.automatic=args.enabled;return this.snapshot();
     }
     if(action==='advance'){
-      if(this.automatic)throw Error('自动重放操作时不能手动切换阶段');if(!['playing','paused','ended'].includes(this.state))throw Error('请先开始文件回放');this.advance();return this.snapshot();
+      if(this.automatic)throw Error('自动重放操作时不能手动切换阶段');if(!['playing','paused','ended'].includes(this.state))throw Error('请先开始文件回放');this.advance(true);return this.snapshot();
+    }
+    if(action==='toggleCorrection'){
+      if(this.automatic)throw Error('自动重放操作时不能手动切换位置修正');if(!['playing','paused','ended'].includes(this.state))throw Error('请先开始文件回放');
+      const loc=this.engine?.localization;if(!loc||loc.stage!==3)throw Error('当前尚未进入位置修正阶段');
+      loc.setCorrectionPaused(!loc.correctionPaused,this.now);return this.snapshot();
     }
     if(action==='pause'){
       if(this.state!=='playing')throw Error('当前没有正在播放的数据');this.player.pause();this.state='paused';return this.snapshot();

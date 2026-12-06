@@ -86,6 +86,21 @@ class ExperimentSession {
       throw Error('实验保存失败，记录已保留：'+this.error);
     }finally{this.saving=false;}
   }
+  /** @brief 丢弃本轮录制与临时目录并回到等待阶段，不写入目标实验文件夹。 */
+  async discard(){
+    if(this.saving)throw Error('正在保存本轮实验');
+    if(!this.active){this.localization.reset();return this.snapshot();}
+    const tempDir=this.obsPath?path.dirname(this.obsPath):(this.recorder?.file?path.dirname(this.recorder.file):'');
+    this.saving=true;
+    try{
+      await this.recorder?.close();
+      await this.closeObservations();
+      if(tempDir)try{await fs.rm(tempDir,{recursive:true,force:true});}catch{}
+      this.active=false;this.finalized=false;this.error='';this.journal=null;this.obsStream=null;this.obsPath='';this.recorder=null;
+      this.localization.reset();
+      return this.snapshot();
+    }finally{this.saving=false;}
+  }
   async close(){
     let failure;
     try{

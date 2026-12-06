@@ -31,10 +31,12 @@
     const age=valid?Math.max(0,now-sample.receivedAt):0;
     const status=!valid?'empty':sample.status==='disconnected'?'disconnected':age>=1000?'stale':'fresh';
     cell.dataset.positionStatus=status;
-    put(ui.time,valid?new Date(sample.receivedAt).toLocaleTimeString('zh-CN',{hour12:false})+' · '+(age/1000).toFixed(1)+'秒前':'');
-    put(ui.status,{empty:'未收到位置',fresh:'',stale:'已过期',disconnected:'来源已断开'}[status]);
-    ui.status.hidden=status==='fresh';
-    cell.title=valid?`节点 ${sample.node} 原始位置（m）\nX ${sample.position[0].toFixed(3)}\nY ${sample.position[1].toFixed(3)}\nZ ${sample.position[2].toFixed(3)}\n来源 ${sample.port}\n接收 ${new Date(sample.receivedAt).toLocaleString('zh-CN')}\n${ui.status.textContent}`:'未收到位置';
+    put(ui.time,'');
+    ui.time.hidden=true;
+    put(ui.status,'');
+    ui.status.hidden=true;
+    const statusLabel={empty:'未收到位置',fresh:'已更新',stale:'已过期',disconnected:'来源已断开'}[status];
+    cell.title=valid?`节点 ${sample.node} 原始位置（m）\nX ${sample.position[0].toFixed(3)}\nY ${sample.position[1].toFixed(3)}\nZ ${sample.position[2].toFixed(3)}\n来源 ${sample.port}\n接收 ${new Date(sample.receivedAt).toLocaleString('zh-CN')} (${(age/1000).toFixed(1)}s)\n${statusLabel}`:'未收到位置';
   }
   window.UwbPositionCells={render,axes,index,configure};
 })();
