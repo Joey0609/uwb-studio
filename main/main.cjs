@@ -92,7 +92,6 @@ else{
       if(window&&!window.isDestroyed())dialog.showErrorBox('串口采集进程异常',error.message);
     });
     worker.on('exit',code=>{
-      acquisitionLog.end();
       if(closing)return;
       const error=Error(`串口采集进程退出（${code}），界面仍可使用；请重新启动应用后连接`);
       for(const c of calls.values()){clearTimeout(c.timer);c.reject(error);}calls.clear();
@@ -171,10 +170,20 @@ else{
     window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
     window.webContents.on('will-navigate',(event,url)=>{if(url!==page)event.preventDefault();});
     window.webContents.session.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
+    const viewSubmenu=[{role:'resetZoom',label:'实际大小'},{role:'zoomIn',label:'放大'},{role:'zoomOut',label:'缩小'},{role:'togglefullscreen',label:'全屏'}];
+    if(!app.isPackaged){
+      viewSubmenu.push({type:'separator'},{role:'reload',label:'重新加载'},{role:'toggleDevTools',label:'开发者工具'});
+      window.webContents.on('before-input-event',(event,input)=>{
+        if(input.type==='keyDown'&&input.key==='F12'){
+          event.preventDefault();
+          window.webContents.toggleDevTools();
+        }
+      });
+    }
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       {label:'文件',submenu:[{role:'quit',label:'退出'}]},
       {label:'编辑',submenu:[{role:'copy',label:'复制'},{role:'paste',label:'粘贴'},{role:'selectAll',label:'全选'}]},
-      {label:'视图',submenu:[{role:'resetZoom',label:'实际大小'},{role:'zoomIn',label:'放大'},{role:'zoomOut',label:'缩小'},{role:'togglefullscreen',label:'全屏'}]}
+      {label:'视图',submenu:viewSubmenu}
     ]));
     window.once('ready-to-show',()=>{window.show();updates.start();});
     window.webContents.once('did-finish-load',async()=>{

@@ -568,8 +568,9 @@
         for (const p of connectedPorts) {
           portSelect.add(new Option(`${p.path}${p.nodeId ? ` · ${p.nodeId}` : ''}`, p.path));
         }
-        if ([...portSelect.options].some(o => o.value === prevVal)) portSelect.value = prevVal;
+        if (prevVal && [...portSelect.options].some(o => o.value === prevVal)) portSelect.value = prevVal;
         else if (connectedPorts[0]) portSelect.value = connectedPorts[0].path;
+        window.UwbDropdowns?.refreshAll();
       }
 
       const activePort = connectedPorts.find(p => p.path === portSelect.value) || connectedPorts[0] || null;

@@ -20,8 +20,8 @@
   <div class="lab-metrics" id="loc-metrics"><div class="lab-metric-item"><span class="lab-metric-label">阶段</span><strong class="lab-metric-value" id="loc-kpi-stage">等待开始</strong></div><div class="lab-metric-item accent"><span class="lab-metric-label">定位模式</span><strong class="lab-metric-value" id="loc-kpi-mode">NetLib</strong></div><div class="lab-metric-item"><span class="lab-metric-label">节点数</span><strong class="lab-metric-value" id="loc-kpi-nodes">0</strong></div><div class="lab-metric-item"><span class="lab-metric-label">有效边</span><strong class="lab-metric-value" id="loc-kpi-valid">0</strong></div><div class="lab-metric-item"><span class="lab-metric-label">过期/缺边</span><strong class="lab-metric-value" id="loc-kpi-missing">0</strong></div><div class="lab-metric-item"><span class="lab-metric-label">观察串口</span><strong class="lab-metric-value" id="loc-kpi-port">未选择</strong></div></div>
   <div class="location-workspace"><div class="location-plot-panel"><div class="section-heading"><div class="heading-inline"><h2>动态拓扑与轨迹</h2><span class="section-note">m · 相对坐标系</span></div><div class="section-actions"><label class="compact-label"><input type="checkbox" id="show-edges" checked>测距连线</label><label class="compact-label"><input type="checkbox" id="show-trail" checked>协同ESKF轨迹</label><label class="compact-label"><input type="checkbox" id="show-raw" checked>原始INS轨迹</label><button class="button small" id="location-fit">适应画面</button></div></div><div class="location-chart-wrap"><canvas id="location-chart" aria-label="节点相对位置及原始和修正轨迹" role="img"></canvas><div class="location-chart-empty" id="location-empty">等待完整距离拓扑</div></div><div class="location-legend" id="location-legend"></div></div><div class="location-matrix-panel"><div class="section-heading"><div><h2 id="location-matrix-title">实时距离矩阵</h2></div><div class="section-actions"><span id="location-matrix-updated" class="section-note">上次更新 —</span><span id="location-node-count" class="section-note"></span><div class="loc-view-tabs"><button type="button" class="loc-view-tab" id="loc-view-list">列表</button><button type="button" class="loc-view-tab active" id="loc-view-matrix">矩阵</button></div></div></div><div class="loc-edge-table-wrap" id="loc-edge-list-wrap" hidden><table class="loc-edge-table"><thead><tr><th>节点对</th><th>距离 (m)</th><th>状态</th></tr></thead><tbody id="loc-edge-tbody"></tbody></table></div><div class="location-matrix-scroll" id="loc-matrix-wrap"><table class="distance-matrix location-matrix" id="location-matrix" aria-label="定位使用的距离矩阵"></table></div></div></div>
   <div class="loc-bottom-grid"><div class="loc-coord-panel"><div class="section-heading"><h2>节点坐标估计</h2><span class="section-note" id="loc-coord-note">等待定位结果</span></div><div class="loc-coord-wrap"><table class="loc-edge-table"><thead><tr><th>节点</th><th>X (m)</th><th>Y (m)</th><th>Z (m)</th><th>状态</th></tr></thead><tbody id="loc-coord-tbody"></tbody></table></div></div><div class="loc-terminal-panel"><div class="section-heading"><div class="heading-inline"><h2>终端显示</h2><span class="section-note" id="loc-term-port">未选择串口</span></div><div class="section-actions"><select id="loc-term-dir" aria-label="过滤终端方向"><option value="all">全部</option><option value="rx">RX</option><option value="tx">TX</option></select><button type="button" class="button small" id="loc-term-pause">暂停</button><button type="button" class="button small" id="loc-term-clear">清空</button></div></div><div class="loc-terminal-lines terminal-lines" id="loc-terminal-lines" role="log" aria-label="定位页紧凑串口终端" aria-live="off"><div class="terminal-empty">等待串口输出</div></div><form class="command-form loc-command-form" id="loc-command-form"><span class="command-prompt">›</span><input id="loc-command-input" placeholder="输入串口指令…" autocomplete="off" spellcheck="false" aria-label="串口指令"><button class="button primary small" type="submit">发送</button></form></div></div></section>
-  <dialog id="loc-settings-dialog" class="modal settings-modal" aria-labelledby="loc-settings-title"><div class="modal-heading"><div><h2 id="loc-settings-title">协同定位参数设置</h2></div><button type="button" class="icon-button button" id="loc-settings-close-x" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div><div class="settings-content"><section><h3>轮询与时间对齐</h3><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><label class="compact-label">NetLib 轮询间隔 (ms)<input type="number" id="loc-netlib-period" min="200" max="10000" step="50" value="1000"></label><label class="compact-label">时间对齐容差 (ms)<input type="number" id="loc-opt-alignment-ms" min="20" max="2000" step="10" value="250"></label></div></section><section><h3>ESKF 与鲁棒初始化参数</h3><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><label class="compact-label">UWB 测距标准差 sigmaRange (m)<input type="number" id="loc-opt-sigma-range" min="0.01" max="10" step="0.01" value="0.20"></label><label class="compact-label">惯导增量标准差 sigmaInc (m)<input type="number" id="loc-opt-sigma-inc" min="0.0001" max="5" step="0.001" value="0.012"></label><label class="compact-label">Huber 鲁棒核阈值 huberK<input type="number" id="loc-opt-huber-k" min="0.3" max="10" step="0.1" value="1.5"></label><label class="compact-label">ESKF 卡方门限 nisGate<input type="number" id="loc-opt-nis-gate" min="1" max="100" step="0.1" value="6.63"></label><label class="compact-label">航向可观门限 sigmaGateDeg (°)<input type="number" id="loc-opt-sigma-gate" min="5" max="180" step="1" value="60"></label></div></section></div><div class="modal-footer"><button type="button" class="button" id="loc-settings-defaults">恢复默认</button><div class="section-actions"><button type="button" class="button" id="loc-settings-cancel">取消</button><button type="button" class="button primary" id="loc-settings-save">保存</button></div></div></dialog>`;
-  let current='overview',snapshot={},manualView=false,view=null,drag=null,sourceKey='',matrixKey='',locMode='netlib',edgeViewMode='matrix',termPaused=false,termKey='';
+  <dialog id="loc-settings-dialog" class="modal settings-modal" aria-labelledby="loc-settings-title"><div class="modal-heading"><div><h2 id="loc-settings-title">协同定位参数设置</h2></div><button type="button" class="icon-button button" id="loc-settings-close-x" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div><div class="settings-content"><section><h3>轮询与时间对齐</h3><div class="loc-settings-grid"><label class="compact-label">NetLib 轮询间隔 (ms)<input type="number" id="loc-netlib-period" min="200" max="10000" step="50" value="1000"></label><label class="compact-label">时间对齐容差 (ms)<input type="number" id="loc-opt-alignment-ms" min="20" max="2000" step="10" value="250"></label></div></section><section><h3>ESKF 与鲁棒初始化参数</h3><div class="loc-settings-grid"><label class="compact-label">UWB 测距标准差 sigmaRange (m)<input type="number" id="loc-opt-sigma-range" min="0.01" max="10" step="0.01" value="0.20"></label><label class="compact-label">惯导增量标准差 sigmaInc (m)<input type="number" id="loc-opt-sigma-inc" min="0.0001" max="5" step="0.001" value="0.012"></label><label class="compact-label">Huber 鲁棒核阈值 huberK<input type="number" id="loc-opt-huber-k" min="0.3" max="10" step="0.1" value="1.5"></label><label class="compact-label">ESKF 卡方门限 nisGate<input type="number" id="loc-opt-nis-gate" min="1" max="100" step="0.1" value="6.63"></label><label class="compact-label">航向可观门限 sigmaGateDeg (°)<input type="number" id="loc-opt-sigma-gate" min="5" max="180" step="1" value="60"></label></div></section></div><div class="modal-footer"><button type="button" class="button" id="loc-settings-defaults">恢复默认</button><div class="section-actions"><button type="button" class="button" id="loc-settings-cancel">取消</button><button type="button" class="button primary" id="loc-settings-save">保存</button></div></div></dialog>`;
+  let current='overview',snapshot={},manualView=false,view=null,drag=null,sourceKey='',matrixKey='',locMode='netlib',edgeViewMode='matrix',termPaused=false,termKey='',idlePreviewStamp=0;
   const termCleared=new Set();
   const termTime=ms=>{const d=new Date(ms||Date.now());return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}.${String(d.getMilliseconds()).padStart(3,'0')}`;};
   function renderCompactTerminal(data,preferredPath){
@@ -41,7 +41,6 @@
     const key=`${port?.path||''}|${dir}|${lines.map(l=>l.id).join(',')}`;
     if(key===termKey)return;
     termKey=key;
-    const atBottom=host.scrollHeight-host.scrollTop-host.clientHeight<36;
     if(!lines.length){host.replaceChildren(make('div','terminal-empty',port?'暂无匹配输出':'等待串口输出'));return;}
     const frag=document.createDocumentFragment();
     for(const l of lines){
@@ -51,7 +50,8 @@
       frag.append(row);
     }
     host.replaceChildren(frag);
-    if(atBottom)host.scrollTop=host.scrollHeight;
+    host.scrollTop=host.scrollHeight;
+    requestAnimationFrame(()=>{host.scrollTop=host.scrollHeight;});
   }
   $('loc-term-dir')?.addEventListener('change',()=>{termKey='';renderCompactTerminal(snapshot,snapshot.localization?.source||$('location-source').value);});
   $('loc-term-pause')?.addEventListener('click',()=>{termPaused=!termPaused;$('loc-term-pause').textContent=termPaused?'继续':'暂停';if(!termPaused){termKey='';renderCompactTerminal(snapshot,snapshot.localization?.source||$('location-source').value);}});
@@ -76,7 +76,8 @@
     for(const b of document.querySelectorAll('[data-nav]')){const active=b.dataset.nav===page;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');}
     window.scrollTo({top:0});
     if(page==='netlib')void window.UwbModesView?.ensureSwarmStopped(snapshot);
-    if(page==='localization')draw();
+    if(page==='localization'){draw();const h=$('loc-terminal-lines');if(h&&!termPaused)requestAnimationFrame(()=>{h.scrollTop=h.scrollHeight;});}
+    if(page==='terminal'){const h=$('terminal-lines');if(h)requestAnimationFrame(()=>{h.scrollTop=h.scrollHeight;});}
     if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
     const newHeight=incoming.getBoundingClientRect().height,easing='cubic-bezier(.16,1,.3,1)';
     outgoing.hidden=false;pageContainer.classList.add('is-transitioning');
@@ -220,7 +221,9 @@
     if(coordTbody){
       coordTbody.replaceChildren();
       const coordList=nodes.length?nodes:live.nodes;
-      $('loc-coord-note').textContent=`${coordList.length} 个节点`;
+      const previewMeta=loc.idlePreview?loc.idlePreviewMeta:null;
+      const previewTag=previewMeta?(previewMeta.missingEdges>0?` · 单次拓扑 · 缺 ${previewMeta.missingEdges} 边`:' · 单次拓扑'):'';
+      $('loc-coord-note').textContent=`${coordList.length} 个节点${previewTag}`;
       if(!coordList.length){
         const tr=make('tr');const td=make('td','','等待节点坐标');td.colSpan=5;td.style.color='var(--muted)';tr.append(td);coordTbody.append(tr);
       }else{
@@ -232,11 +235,17 @@
             make('td','',p&&Number.isFinite(p[0])?p[0].toFixed(3):'—'),
             make('td','',p&&Number.isFinite(p[1])?p[1].toFixed(3):'—'),
             make('td','',p&&Number.isFinite(p[2])?p[2].toFixed(3):'—'),
-            make('td','',p?'已定位':'待估计')
+            make('td','',p?(loc.idlePreview?'预览':'已定位'):'待估计')
           );
           coordTbody.append(tr);
         }
       }
+    }
+    if(stage===0&&loc.idlePreview){
+      const stamp=Number(loc.idlePreviewMeta?.updatedAt)||0;
+      if(stamp&&stamp!==idlePreviewStamp){idlePreviewStamp=stamp;if(!manualView)view=null;}
+    }else if(stage!==0){
+      idlePreviewStamp=0;
     }
 
     $('location-matrix-title').textContent=edgeViewMode==='list'?'逐边测距':'实时距离矩阵';
@@ -290,7 +299,8 @@
   }
   /** @brief 只使用共同坐标系中的可见图层；局部INS原始值不能回退成共同系位置。 */
   function visibleLayers(nodes){
-    const raw=$('show-raw').checked,ukf=$('show-trail').checked,initial=snapshot.localization?.stage===1;
+    const stage=Number(snapshot.localization?.stage)||0;
+    const raw=$('show-raw').checked,ukf=$('show-trail').checked,initial=stage===1||(stage===0&&snapshot.localization?.idlePreview===true);
     return nodes.map((node,index)=>({node,color:palette[index%palette.length],
       raw:raw?point(node.alignedRaw):null,ukf:initial||ukf?point(node.position):null,
       rawTrail:raw?(node.alignedRawTrail||node.rawTrail||[]).map(point).filter(good):[],
@@ -337,7 +347,7 @@
     c.strokeStyle=muted;c.globalAlpha=.55;c.beginPath();c.moveTo(pad.left,pad.top);c.lineTo(pad.left,h-pad.bottom);c.lineTo(w-pad.right,h-pad.bottom);c.stroke();c.globalAlpha=1;
     c.fillStyle=muted;c.fillText('X / m',w-48,h-7);c.fillText('Y / m',6,13);
     c.save();c.beginPath();c.rect(pad.left,pad.top,pw,ph);c.clip();
-    if($('show-edges').checked&&(loc.stage===1||$('show-trail').checked)){
+    if($('show-edges').checked&&(loc.stage<=1||$('show-trail').checked)){
       c.setLineDash([3,5]);c.strokeStyle=muted;c.lineWidth=.8;c.globalAlpha=.22;
       for(const e of loc.edges||[]){
         const a=point(nodes.find(n=>String(n.id)===String(e.a))?.position),b=point(nodes.find(n=>String(n.id)===String(e.b))?.position);
@@ -374,7 +384,7 @@
       labels.forEach((label,i)=>{c.font=label.strong?'600 11px Segoe UI':'11px Segoe UI';c.fillStyle=label.strong?n.color:ink;c.fillText(label.text,tx,ty+12*i);});
     }
     const legend=[];
-    for(const [cls,text] of (loc.stage===1?[['initial','初始位置 · 实心点']]:[['raw','原始 INS · 实心点'],[loc.stage===2?'initial':'ukf',loc.stage===2?'初始化 · 实心点':'ESKF · 空心点'],['start','起点 △']])){
+    for(const [cls,text] of (loc.stage===0?[['initial','单次拓扑 · 实心点']]:loc.stage===1?[['initial','初始位置 · 实心点']]:[['raw','原始 INS · 实心点'],[loc.stage===2?'initial':'ukf',loc.stage===2?'初始化 · 实心点':'ESKF · 空心点'],['start','起点 △']])){
       const item=make('span','location-series-key');item.append(make('i','location-series-'+cls),document.createTextNode(text));legend.push(item);
     }
     for(const n of layers){const item=make('span','location-node-key'),swatch=make('i');swatch.style.background=n.color;item.append(swatch,document.createTextNode(String(n.node.id)));legend.push(item);}

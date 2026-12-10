@@ -371,3 +371,21 @@
   .localization-header .workspace-toolbar{grid-template-columns:max-content minmax(320px,1fr) max-content;gap:12px}
   .localization-header .phase-track{grid-column:2;grid-row:1}
 }
+.loc-settings-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+/* 独立串口终端页：随窗口高度自适应，预设指令固定在右侧栏 */
+#terminal-section{display:flex;flex-direction:column;height:calc(100vh - var(--app-header-height) - 34px);min-height:440px}
+#terminal-section .terminal-heading{flex-wrap:wrap;gap:10px;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid var(--line)}
+#terminal-section .terminal-head-left{flex:1;min-width:0;flex-wrap:wrap;gap:10px}
+#terminal-section .terminal-head-right{flex-wrap:wrap;gap:8px}
+#terminal-section .terminal-body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 256px;gap:12px;padding-bottom:10px}
+#terminal-section .terminal-main{display:flex;flex-direction:column;min-width:0;min-height:0;gap:10px}
+#terminal-section .terminal-lines{flex:1;height:auto;min-height:180px}
+#terminal-section .command-form{margin-bottom:0;flex-shrink:0}
+#terminal-section .terminal-presets{display:flex;flex-direction:column;min-height:0;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);padding:10px}
+#terminal-section .terminal-presets-heading{font-size:12px;font-weight:600;color:var(--muted);padding:0 2px 8px;border-bottom:1px solid var(--line);margin-bottom:8px;flex-shrink:0}
+#terminal-section .quick-commands{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;gap:7px;padding:0;overflow-y:auto;overflow-x:hidden;flex:1;min-height:0}
+#terminal-section .quick-command{width:100%;min-height:30px;padding:5px 8px;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;transition:border-color .15s,color .15s,background-color .15s,transform .12s}
+#terminal-section .quick-command:hover{background:var(--accent-soft)}
+#terminal-section .quick-edit{grid-column:1 / -1;margin-left:0;display:inline-flex;align-items:center;justify-content:center;gap:6px;line-height:1}
+#terminal-section .quick-edit svg{width:14px;height:14px;display:block;flex-shrink:0}
+@media(max-width:960px){#terminal-section .terminal-body{grid-template-columns:minmax(0,1fr) 204px}}

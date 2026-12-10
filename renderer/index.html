@@ -148,11 +148,27 @@
       </section>
 
       <section class="panel terminal-panel" id="terminal-section" aria-labelledby="terminal-heading">
-        <div class="section-heading terminal-heading"><div class="heading-inline"><h2 id="terminal-heading">串口终端</h2><span class="section-note" id="terminal-count">最新 500 条</span></div><div class="section-actions"><button class="button small" id="pause-terminal"><svg><use href="#i-pause"/></svg><span>暂停显示</span></button><button class="button small icon-button" id="copy-terminal" title="复制当前可见记录" aria-label="复制终端"><svg><use href="#i-copy"/></svg></button><button class="button small icon-button" id="clear-terminal" title="清空当前显示" aria-label="清空当前终端"><svg><use href="#i-trash"/></svg></button><button class="button small" id="export-terminal"><svg><use href="#i-download"/></svg>导出</button></div></div>
-        <div class="terminal-toolbar"><div class="terminal-tabs" id="terminal-tabs"></div><div class="terminal-filters"><select id="terminal-direction" aria-label="过滤记录方向"><option value="all">全部方向</option><option value="rx">接收</option><option value="tx">发送</option><option value="system">系统</option></select><input id="terminal-filter" type="search" placeholder="过滤记录…" aria-label="过滤终端记录"></div></div>
-        <div class="terminal-lines" id="terminal-lines" role="log" aria-label="串口原始记录" aria-live="off"><div class="terminal-empty">暂无记录</div></div>
-        <div class="quick-commands" id="quick-commands"></div>
-        <form class="command-form" id="command-form"><span class="command-prompt">›</span><input id="command-input" placeholder="输入指令" autocomplete="off" spellcheck="false" aria-label="串口指令"><label class="all-ports-toggle"><input type="checkbox" id="send-all">全部连接</label><select id="line-ending" aria-label="指令结尾"><option value="crlf">CRLF</option><option value="lf">LF</option><option value="none">无换行</option></select><button class="button primary" type="submit"><svg><use href="#i-send"/></svg>发送</button></form>
+        <div class="section-heading terminal-heading">
+          <div class="heading-inline terminal-head-left">
+            <h2 id="terminal-heading">串口终端</h2>
+            <span class="section-note" id="terminal-count">最新 500 条</span>
+            <div class="terminal-tabs" id="terminal-tabs"></div>
+          </div>
+          <div class="section-actions terminal-head-right">
+            <div class="terminal-filters"><select id="terminal-direction" aria-label="过滤记录方向"><option value="all">全部方向</option><option value="rx">接收</option><option value="tx">发送</option><option value="system">系统</option></select><input id="terminal-filter" type="search" placeholder="过滤记录…" aria-label="过滤终端记录"></div>
+            <button class="button small" id="pause-terminal"><svg><use href="#i-pause"/></svg><span>暂停显示</span></button><button class="button small icon-button" id="copy-terminal" title="复制当前可见记录" aria-label="复制终端"><svg><use href="#i-copy"/></svg></button><button class="button small icon-button" id="clear-terminal" title="清空当前显示" aria-label="清空当前终端"><svg><use href="#i-trash"/></svg></button><button class="button small" id="export-terminal"><svg><use href="#i-download"/></svg>导出</button>
+          </div>
+        </div>
+        <div class="terminal-body">
+          <div class="terminal-main">
+            <div class="terminal-lines" id="terminal-lines" role="log" aria-label="串口原始记录" aria-live="off"><div class="terminal-empty">暂无记录</div></div>
+            <form class="command-form" id="command-form"><span class="command-prompt">›</span><input id="command-input" placeholder="输入指令" autocomplete="off" spellcheck="false" aria-label="串口指令"><label class="all-ports-toggle"><input type="checkbox" id="send-all">全部连接</label><select id="line-ending" aria-label="指令结尾"><option value="crlf">CRLF</option><option value="lf">LF</option><option value="none">无换行</option></select><button class="button primary" type="submit"><svg><use href="#i-send"/></svg>发送</button></form>
+          </div>
+          <aside class="terminal-presets" aria-label="预设指令">
+            <div class="terminal-presets-heading">预设指令</div>
+            <div class="quick-commands" id="quick-commands"></div>
+          </aside>
+        </div>
         <div class="terminal-status"><span id="terminal-port-status">尚未选择串口</span><span id="terminal-pause-status">最新 500 条</span></div>
       </section>
     </main>

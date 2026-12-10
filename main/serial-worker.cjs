@@ -12,6 +12,7 @@ const {Model, fields} = require('./model.cjs');
 const {TelemetryFramer}=require('./telemetry.cjs');
 const commandPolicy=require('../renderer/command-policy.js');
 const {Localization}=require('./localization.cjs');
+const {sparseSmacofHuber}=require('./baseline-math.cjs');
 const {SessionRecorder}=require('./session-io.cjs');
 const {ExperimentSession}=require('./experiment-session.cjs');
 const {FileReplay,parseLocation}=require('./localization-replay.cjs');
@@ -21,7 +22,86 @@ const localization=new Localization({lightIngest:true});
 const locationTimes=new Map();
 /** @brief 本轮静止采集中，已由所选端口生产距离接管均值的无向节点对。 */
 const modelDistancePairs=new Set();
+/** @brief 等待开始阶段的按串口一次性拓扑预览缓存（不参与正式实验均值累计与录制）。 */
+const idlePreviews=new Map();
 const distancePair=(a,b)=>[a,b].sort((x,y)=>x-y).join('/');
+
+/**
+ * @brief 用单次快照边集按真实边长解算等待开始阶段的 2D 一次性拓扑预览。
+ * @note 同一快照内若出现双向边（A->B 与 B->A），仅合并本次快照内对称边，不跨次累计历史均值；
+ *       无缺边时按完整距离矩阵正常解算，有缺边时支持稀疏 SMACOF，不连通时取最大连通分量（>=3节点）。
+ */
+function updateIdleTopologyPreview(portPath,rawEdges,now=Date.now()){
+  if(!portPath||experiment.active)return;
+  const pairAcc=new Map();
+  for(const e of rawEdges||[]){
+    const a=Number(e?.a),b=Number(e?.b),d=Number(e?.distance);
+    if(!Number.isInteger(a)||!Number.isInteger(b)||a<=0||b<=0||a>=0xffffffff||b>=0xffffffff||a===b)continue;
+    if(!Number.isFinite(d)||d<0)continue;
+    const lo=Math.min(a,b),hi=Math.max(a,b),key=`${lo}:${hi}`;
+    const cur=pairAcc.get(key);
+    if(cur){cur.sum+=d;cur.count++;}
+    else pairAcc.set(key,{a:lo,b:hi,sum:d,count:1});
+  }
+  if(!pairAcc.size){idlePreviews.delete(portPath);return;}
+  const adj=new Map();
+  const ensure=id=>{if(!adj.has(id))adj.set(id,[]);};
+  for(const item of pairAcc.values()){
+    ensure(item.a);ensure(item.b);
+    adj.get(item.a).push(item.b);adj.get(item.b).push(item.a);
+  }
+  const visited=new Set();
+  let bestComp=[];
+  for(const id of adj.keys()){
+    if(visited.has(id))continue;
+    const comp=[],stack=[id];visited.add(id);
+    while(stack.length){
+      const u=stack.pop();comp.push(u);
+      for(const v of adj.get(u))if(!visited.has(v)){visited.add(v);stack.push(v);}
+    }
+    if(comp.length>bestComp.length)bestComp=comp;
+  }
+  if(bestComp.length<3){idlePreviews.delete(portPath);return;}
+  const ids=bestComp.sort((x,y)=>x-y);
+  const indexOf=new Map(ids.map((id,idx)=>[id,idx]));
+  const solverEdges=[],outEdges=[];
+  for(const item of pairAcc.values()){
+    const i=indexOf.get(item.a),j=indexOf.get(item.b);
+    if(i===undefined||j===undefined)continue;
+    const dist=item.sum/item.count;
+    solverEdges.push({i,j,d:dist});
+    outEdges.push({a:item.a,b:item.b,distance:dist,receivedAt:now,ageMs:0,valid:true});
+  }
+  try{
+    const base=sparseSmacofHuber(ids.length,solverEdges,{
+      huberK:localization.options.huberK,
+      sigmaRange:localization.options.sigmaRange,
+      robust:true,
+      allowUnderdetermined:true
+    });
+    const nodes=ids.map((id,idx)=>({
+      id,
+      raw:[0,0,0],
+      rawTime:null,
+      rawReceivedAt:null,
+      position:[base.positions[idx][0],base.positions[idx][1],0],
+      rawTrail:[],
+      trail:[]
+    }));
+    idlePreviews.set(portPath,{
+      source:portPath,
+      updatedAt:now,
+      nodes,
+      edges:outEdges,
+      complete:base.complete,
+      missingEdges:base.missingEdges,
+      underdetermined:Boolean(base.underdetermined),
+      totalNodes:adj.size
+    });
+  }catch{
+    idlePreviews.delete(portPath);
+  }
+}
 const {LatestPositions,parsePosition}=require('./latest-positions.cjs');
 const latestPositions=new LatestPositions();
 const model = new Model();
@@ -62,7 +142,25 @@ function snapshot(drain = true) {
   const positions=latestPositions.snapshot(now,ports);
   const fileState=fileReplay.snapshot();
   const loc=fileState.active?fileState.localization:experiment.snapshot(),ageNow=now;
-  if(!fileState.active)loc.edges=loc.edges.map(e=>{const stamp=locationTimes.get(`${loc.source}/${[e.a,e.b].sort((a,b)=>a-b).join('/')}`);const ageMs=stamp?Math.max(0,ageNow-stamp.receivedAt):null;return {...e,receivedAt:stamp?.receivedAt||null,ageMs,valid:ageMs!==null&&ageMs<3000};});
+  if(!fileState.active){
+    loc.edges=loc.edges.map(e=>{const stamp=locationTimes.get(`${loc.source}/${[e.a,e.b].sort((a,b)=>a-b).join('/')}`);const ageMs=stamp?Math.max(0,ageNow-stamp.receivedAt):null;return {...e,receivedAt:stamp?.receivedAt||null,ageMs,valid:ageMs!==null&&ageMs<3000};});
+    if(!experiment.active){
+      const previewSource=loc.source||[...ports.values()].find(p=>p.connected)?.path||null;
+      const preview=previewSource?idlePreviews.get(previewSource):null;
+      if(preview){
+        loc.nodes=preview.nodes;
+        loc.edges=preview.edges;
+        loc.idlePreview=true;
+        loc.idlePreviewMeta={
+          updatedAt:preview.updatedAt,
+          complete:preview.complete,
+          missingEdges:preview.missingEdges,
+          underdetermined:preview.underdetermined,
+          totalNodes:preview.totalNodes
+        };
+      }
+    }
+  }
   state.edges=[...ports.values()].flatMap(p=>p.model.snapshot(now).edges.map(edge=>{
     const key=`${edge.source}/${edge.peer}`;p.historySent??=new Map();const last=p.historySent.get(key)||0;
     const history=drain?edge.history.filter(point=>point.id>last):edge.history;
@@ -90,7 +188,7 @@ function collectModelDistance(port,a,b,distance,time=Date.now()) {
   localization.ingestDistance({observer:port.path,a,b,distance},time,!modelDistancePairs.has(pair));
   modelDistancePairs.add(pair);
 }
-function record(port,result,time=Date.now()) {
+function record(port,result,time=Date.now(),skipIdlePreview=false) {
   if(!result)return;
   if(result.fresh)port.matrixUpdatedAt=time;
   const r=result.record;
@@ -99,6 +197,11 @@ function record(port,result,time=Date.now()) {
   experiment.recordObservation(time,port.path,r.node_a,r.node_b,r.distance_m,kind);
   if(csvBlocked)csvDropped++;
   else if(!csv.write([time,port.path,r.node_a,r.node_b,r.distance_m,kind].join(',')+'\r\n'))csvBlocked=true;
+  if(!skipIdlePreview&&result.fresh&&!experiment.active){
+    const local=port.model.snapshot(time,false);
+    const liveEdges=local.edges.filter(e=>e.valid&&Number.isFinite(e.distance)&&e.distance>=0).map(e=>({a:e.source,b:e.peer,distance:e.distance}));
+    updateIdleTopologyPreview(port.path,liveEdges,time);
+  }
 }
 function recover(port,reason) {
   port.protocolErrors=(port.protocolErrors||0)+1;port.model.loseSync();
@@ -157,11 +260,13 @@ function ingestNetlibTopology(port,msg,now=Date.now()){
   const posMap=locActive&&localization.stage!==1
     ?new Map(latestPositions.samplesForPort(port.path).map(s=>[s.node,s.position]))
     :null;
+  const previewFrameEdges=[];
   for(const edge of msg.edges){
     if(!edge||!validAddr(edge.src_addr)||!validAddr(edge.target_addr)||edge.src_addr===edge.target_addr)continue;
     if(!Number.isFinite(edge.distance_m)||edge.distance_m<0)continue;
+    previewFrameEdges.push({a:edge.src_addr,b:edge.target_addr,distance:edge.distance_m});
     const obs=port.model.observe(edge.src_addr,edge.target_addr,edge.distance_m,{time:now});
-    if(obs)record(port,obs,now);
+    if(obs)record(port,obs,now,true);
     if(locActive&&localization.stage!==1){
       localization.ingest({
         observer:port.path,
@@ -183,6 +288,7 @@ function ingestNetlibTopology(port,msg,now=Date.now()){
       },now,{countDistance:false});
     }
   }
+  if(!experiment.active)updateIdleTopologyPreview(port.path,previewFrameEdges,now);
 }
 function receiveLine(port,bytes) {
   if(ports.get(port.path)!==port||port.accepting===false)return;
@@ -462,7 +568,7 @@ async function connect({path:portPath,baudRate=115200,encoding='auto'}) {
 /** 清除来源时效；删除或更换会话后不得复用旧测距的接收时刻。 */
 function clearLocationTimes(portPath){for(const key of locationTimes.keys())if(key.startsWith(portPath+'/'))locationTimes.delete(key);}
 /** 撤销选中来源后重置定位，其他仍连接的来源不受影响。 */
-function clearSelectedSource(portPath){clearLocationTimes(portPath);if(localization.source===portPath&&!experiment.active){modelDistancePairs.clear();localization.selectSource(null);}}
+function clearSelectedSource(portPath){clearLocationTimes(portPath);idlePreviews.delete(portPath);if(localization.source===portPath&&!experiment.active){modelDistancePairs.clear();localization.selectSource(null);}}
 async function disconnect(portPath) {
   const p=ports.get(portPath);if(!p)return {};
   p.accepting=false;p.wantReconnect=false;clearTimeout(p.probeTimer);clearTimeout(p.passiveQueryTimer);
@@ -617,7 +723,7 @@ async function localizationAction({action,path:source,destination,force,options}
   }else if(action==='start'){
     if(fileReplay.snapshot().active)throw Error('请先关闭文件回放，再开始实时实验');
     if(!ports.get(localization.source)?.connected)throw Error('请选择已连接的观察串口');
-    await experiment.start();modelDistancePairs.clear();clearLocationTimes(localization.source);
+    await experiment.start();modelDistancePairs.clear();clearLocationTimes(localization.source);idlePreviews.delete(localization.source);
     const port=ports.get(localization.source),now=Date.now(),initialModel=port.model.snapshot(now,false);
     port.framer=createLiveFramer(port);
     /** @brief 初始状态与start边界在同一事件循环固定；不把开始前的数据伪造成CSV接收块。 */
@@ -650,9 +756,9 @@ async function localizationAction({action,path:source,destination,force,options}
   }else if(action==='setOptions'){
     localization.setOptions(options);
   }else if(action==='discard'){
-    const result=await experiment.discard();modelDistancePairs.clear();clearLocationTimes(localization.source);return result;
+    const result=await experiment.discard();modelDistancePairs.clear();clearLocationTimes(localization.source);idlePreviews.delete(localization.source);return result;
   }else if(action==='reset'){
-    const result=await experiment.reset(destination);modelDistancePairs.clear();clearLocationTimes(localization.source);return result;
+    const result=await experiment.reset(destination);modelDistancePairs.clear();clearLocationTimes(localization.source);idlePreviews.delete(localization.source);return result;
   }else throw Error('定位操作无效');
   return experiment.snapshot();
 }

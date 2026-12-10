@@ -223,11 +223,6 @@
     state.activePort = path; state.terminalKey = ''; state.dirty = true;window.UwbLocalizationView.selectPage('terminal');
     $('terminal-section').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
   }
-  function openPortNode(path) {
-    const port = state.snapshot.ports.find(p => p.path === path); if (!port?.nodeId) return;
-    selectNode(idOf(port.nodeId)); window.UwbLocalizationView.selectPage('nodes');
-    $('aggregate-view').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
-  }
   /** 每张矩阵只读该串口的matrixEdges；坐标轴和结果均来自本端口，禁止使用其他串口填补。 */
   function renderPortMatrices() {
     const ports = state.snapshot.ports; const key = ports.map(p => p.path).join('|'); const grid = $('port-matrix-grid');
@@ -244,9 +239,9 @@
         const timing = element('div', 'port-matrix-timing'); const updated = element('span', 'port-matrix-updated'); const age = element('span', 'port-matrix-age'); timing.append(updated, age);
         const scroll = element('div', 'port-matrix-scroll'); const table = element('table', 'distance-matrix port-distance-matrix'); table.setAttribute('aria-label', `${port.path} 独立距离矩阵`); scroll.append(table);
         const footer = element('div', 'port-matrix-footer'); const status = element('span', 'port-matrix-status');
-        const actions = element('div'); const node = button('节点控制', 'text-button', 'node', () => openPortNode(port.path)); const terminal = button('终端', 'text-button', 'terminal', () => openPortTerminal(port.path)); actions.append(node, terminal); footer.append(status, actions);
+        const actions = element('div'); const terminal = button('终端', 'text-button', 'terminal', () => openPortTerminal(port.path)); actions.append(terminal); footer.append(status, actions);
         card.append(heading,modeRow,actualMode,passiveInfo,modeFeedback,timing,scroll,footer); grid.append(card);
-        state.portMatrixElements.set(port.path, { card, identity, pause,modeChoice,modeSelect,modeStart,modeStop,actualMode,passiveInfo,modeFeedback,updated, age, table, status, node, axesKey: '', cells: new Map() });
+        state.portMatrixElements.set(port.path, { card, identity, pause,modeChoice,modeSelect,modeStart,modeStop,actualMode,passiveInfo,modeFeedback,updated, age, table, status, axesKey: '', cells: new Map() });
       }
     }
     const now = Date.now();
@@ -285,7 +280,7 @@
       text(ui.age, minAge === null ? '测量年龄 —' : `测量年龄 ${Math.round(minAge)}${Math.round(maxAge) !== Math.round(minAge) ? `–${Math.round(maxAge)}` : ''} ms`);
       ui.card.classList.toggle('is-paused', view.paused); ui.card.classList.toggle('is-disconnected', !port.connected);
       const pauseLabel = view.paused ? '恢复显示' : '暂停显示'; if (ui.pause.dataset.paused !== String(view.paused)) { ui.pause.dataset.paused = String(view.paused); ui.pause.replaceChildren(icon(view.paused ? 'play' : 'pause'), element('span', '', pauseLabel)); }
-      text(ui.status, view.paused ? '显示已暂停' : port.connected ? '● 接收中' : '○ 已断开'); ui.node.disabled = !port.nodeId;
+      text(ui.status, view.paused ? '显示已暂停' : port.connected ? '● 接收中' : '○ 已断开');
       if (ui.axesKey !== axesKey || !ui.table.children.length) {
         ui.axesKey = axesKey; ui.cells.clear(); const head = element('thead'); const header = element('tr'); header.append(element('th', '', '节点 / 对端'));
         axes.forEach(n => { const cell = element('th', '', nodeId(n)); cell.scope = 'col'; header.append(cell); }); head.append(header); const body = element('tbody');
@@ -464,7 +459,7 @@
     const lines = visibleTerminalLines(); const key = `${state.activePort}|${local?.paused}|${$('terminal-filter').value}|${$('terminal-direction').value}|${lines.map(l => l.id).join(',')}`;
     const host = $('terminal-lines');
     if (state.terminalKey !== key) {
-      state.terminalKey = key; const atBottom = host.scrollHeight - host.scrollTop - host.clientHeight < 40;
+      state.terminalKey = key;
       if (!lines.length) host.replaceChildren(element('div', 'terminal-empty', p ? $('terminal-filter').value ? '没有符合过滤条件的记录。' : local.paused ? '显示已暂停' : '等待设备输出。' : '暂无记录'));
       else {
         if (host.dataset.port !== String(state.activePort) || host.querySelector('.terminal-empty')) { host.replaceChildren(); host.dataset.port = String(state.activePort); }
@@ -476,11 +471,20 @@
           if (!row) { row = element('div', `terminal-line ${['rx', 'tx', 'system'].includes(line.direction) ? line.direction : 'system'}`); row.dataset.lineId = String(line.id); row.append(element('span', 'line-time', timeText(line.time)), element('span', 'line-direction', line.direction === 'tx' ? 'TX' : line.direction === 'rx' ? 'RX' : '·'), element('span', 'line-text', line.text || '')); }
           if (row === cursor) cursor = cursor.nextElementSibling; else host.insertBefore(row, cursor);
         }
-        if (atBottom && !local?.paused) host.scrollTop = host.scrollHeight;
+        if (!local?.paused) {
+          host.scrollTop = host.scrollHeight;
+          requestAnimationFrame(() => { host.scrollTop = host.scrollHeight; });
+        }
       }
     }
     text($('terminal-count'), `${lines.length} 条可见记录`);
-    const pause = $('pause-terminal'); pause.replaceChildren(icon(local?.paused ? 'play' : 'pause'), element('span', '', local?.paused ? '继续显示' : '暂停显示')); pause.disabled = !p;
+    const pause = $('pause-terminal');
+    const pauseState = local?.paused ? 'resume' : 'pause';
+    if (pause.dataset.pauseState !== pauseState) {
+      pause.dataset.pauseState = pauseState;
+      pause.replaceChildren(icon(local?.paused ? 'play' : 'pause'), element('span', '', local?.paused ? '继续显示' : '暂停显示'));
+    }
+    pause.disabled = !p;
     text($('terminal-pause-status'), local?.paused ? '已暂停显示' : '最新 500 条');
     text($('terminal-port-status'), p ? `${p.path} · ${p.baudRate || 115200} · ${p.encoding || 'auto'}${p.connected ? '' : ' · 已断开'}` : '尚未选择串口');
     $('command-input').disabled = connectedPorts().length === 0; $('command-form').querySelector('button').disabled = connectedPorts().length === 0;

@@ -12,6 +12,8 @@
 const DEFAULT_HUBER_K = 1.5;
 const DEFAULT_SIGMA_RANGE = 0.20;
 const DEFAULT_SIGMA_INC = 0.012;
+const DEFAULT_STATIONARY_SIGMA_INC = 3e-4; // 静止节点过程噪声标准差（不乘 noiseScale）
+const DEFAULT_STATIONARY_THRESH_M = 1e-3;  // 步进位移静止判定阈值（m）
 const DEFAULT_CHIRALITY_AREA_RATIO = 0.12;
 const DEFAULT_SIGMA_GATE_DEG = 60.0;
 const DEFAULT_SCORE_GATE = 0.70;
@@ -368,10 +370,11 @@ function sparseSmacofHuber(n, edges, options = {}) {
   const iterations = options.iterations ?? 120;
   const tolerance = options.tolerance ?? 1e-6;
   const robust = options.robust !== false;
+  const allowUnderdetermined = options.allowUnderdetermined === true;
 
   if (n < 3) throw new Error('初始定位需要至少三个节点');
   const q = edges.length;
-  if (q < 2 * n - 3) throw new Error(`稀疏图边数不足（${q}/${2 * n - 3}），二维构型欠定`);
+  if (!allowUnderdetermined && q < 2 * n - 3) throw new Error(`稀疏图边数不足（${q}/${2 * n - 3}），二维构型欠定`);
   if (!isGraphConnected(n, edges)) throw new Error('测距拓扑未连通，无法恢复初始几何');
 
   // 构造对称距离矩阵并用 Floyd-Warshall 补全缺失最短路仅作谱初值
@@ -412,13 +415,13 @@ function sparseSmacofHuber(n, edges, options = {}) {
   let X = spectral.positions.map(p => p.slice());
   const cutoff = huberK * Math.max(sigmaRange, 1e-4);
 
-  const evalStress = (pts) => {
+  const evalStress = (pts, useRobust) => {
     let val = 0;
     for (let m = 0; m < q; m++) {
       const { i, j, d } = edges[m];
       const dist = Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]);
       const r = dist - d;
-      if (robust) {
+      if (useRobust) {
         const a = Math.abs(r);
         val += a <= cutoff ? 0.5 * a * a : cutoff * (a - 0.5 * cutoff);
       } else {
@@ -428,54 +431,128 @@ function sparseSmacofHuber(n, edges, options = {}) {
     return val;
   };
 
-  let prevObj = evalStress(X);
-  let iter = 0;
-  let converged = false;
+  const maxResidual = (pts) => {
+    let best = 0;
+    for (let m = 0; m < q; m++) {
+      const { i, j, d } = edges[m];
+      const r = Math.abs(Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]) - d);
+      if (r > best) best = r;
+    }
+    return best;
+  };
 
-  // 若图稀疏或启用鲁棒 Huber，则执行 SMACOF + Huber-IRLS Guttman 迭代
-  if (!complete || robust) {
-    for (let k = 1; k <= iterations; k++) {
-      iter = k;
+  const runSmacof = (startX, useRobust, maxIters) => {
+    let cur = startX.map(p => p.slice());
+    let curObj = evalStress(cur, useRobust);
+    let steps = 0;
+    let conv = false;
+    const invN = 1 / n;
+    for (let k = 1; k <= maxIters; k++) {
+      steps = k;
       const L = zeros(n, n);
       const B = zeros(n, n);
       for (let m = 0; m < q; m++) {
         const { i, j, d } = edges[m];
-        const dist = Math.hypot(X[i][0] - X[j][0], X[i][1] - X[j][1]);
+        const dist = Math.hypot(cur[i][0] - cur[j][0], cur[i][1] - cur[j][1]);
         const r = dist - d;
-        const w = robust ? Math.min(1.0, cutoff / Math.max(Math.abs(r), 1e-12)) : 1.0;
+        const w = useRobust ? Math.min(1.0, cutoff / Math.max(Math.abs(r), 1e-12)) : 1.0;
         const b = w * d / Math.max(dist, 1e-12);
         L[i][i] += w; L[j][j] += w; L[i][j] -= w; L[j][i] -= w;
         B[i][i] += b; B[j][j] += b; B[i][j] -= b; B[j][i] -= b;
       }
       // 固定质心：L + (1/n) 1 1^T
-      const invN = 1 / n;
       for (let i = 0; i < n; i++) {
         for (let j = 0; j < n; j++) L[i][j] += invN;
       }
-      const rhs = mul(B, X);
+      const rhs = mul(B, cur);
       const Y = solveLinear(L, rhs);
       if (!Y || Y.some(p => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) break;
-      const val = evalStress(Y);
+      const val = evalStress(Y, useRobust);
       if (!Number.isFinite(val)) break;
-      const relChange = Math.abs(prevObj - val) / Math.max(1, prevObj);
-      X = Y;
-      prevObj = val;
+      const relChange = Math.abs(curObj - val) / Math.max(1, curObj);
+      cur = Y;
+      curObj = val;
       if (relChange <= tolerance) {
-        converged = true;
+        conv = true;
         break;
       }
     }
-  } else {
+    return { X: cur, obj: curObj, iter: steps, converged: conv };
+  };
+
+  let prevObj = evalStress(X, robust);
+  let iter = 0;
+  let converged = false;
+
+  // 第一步：缺边图或初值残差偏大时，先执行等权 L2 SMACOF + 单点镜像翻转检验，避免最短路初值导致节点翻到错误一侧
+  if (!complete || maxResidual(X) > Math.max(0.5, cutoff)) {
+    let bestL2 = runSmacof(X, false, iterations);
+    X = bestL2.X;
+    iter += bestL2.iter;
+    converged = bestL2.converged;
+
+    if (maxResidual(X) > Math.max(0.3, cutoff)) {
+      const adj = Array.from({ length: n }, () => []);
+      for (const e of edges) {
+        adj[e.i].push({ v: e.j, d: e.d });
+        adj[e.j].push({ v: e.i, d: e.d });
+      }
+      const flipIters = Math.min(iterations, 80);
+      for (let pass = 0; pass < 2; pass++) {
+        let improved = false;
+        for (let u = 0; u < n; u++) {
+          const nbrs = adj[u].slice().sort((a, b) => a.d - b.d).slice(0, 6);
+          if (nbrs.length < 2) continue;
+          let nodeImproved = false;
+          for (let a = 0; a < nbrs.length && !nodeImproved; a++) {
+            for (let b = a + 1; b < nbrs.length; b++) {
+              const p1 = X[nbrs[a].v];
+              const p2 = X[nbrs[b].v];
+              const ax = p2[0] - p1[0], ay = p2[1] - p1[1];
+              const norm2 = ax * ax + ay * ay;
+              if (norm2 < 1e-9) continue;
+              const t = ((X[u][0] - p1[0]) * ax + (X[u][1] - p1[1]) * ay) / norm2;
+              const px = p1[0] + t * ax, py = p1[1] + t * ay;
+              const candidate = X.map(p => p.slice());
+              candidate[u] = [2 * px - X[u][0], 2 * py - X[u][1]];
+              const trial = runSmacof(candidate, false, flipIters);
+              if (trial.obj + 1e-6 < bestL2.obj) {
+                bestL2 = trial;
+                X = trial.X;
+                iter += trial.iter;
+                converged = trial.converged;
+                improved = true;
+                nodeImproved = true;
+                break;
+              }
+            }
+          }
+        }
+        if (!improved) break;
+      }
+    }
+    prevObj = evalStress(X, robust);
+  }
+
+  // 第二步：全局构型对齐后再按需执行 Huber-IRLS 鲁棒精修（避免将初值翻转误判为异常边）
+  if (robust) {
+    const res = runSmacof(X, true, iterations);
+    X = res.X;
+    prevObj = res.obj;
+    iter += res.iter;
+    converged = res.converged;
+  } else if (complete && iter === 0) {
     converged = true;
   }
 
   X = canonicalizeSeed2D(X);
   const rank = rigidityRank2D(n, edges, X);
-  if (rank < 2 * n - 3) {
+  const underdetermined = q < 2 * n - 3 || rank < 2 * n - 3;
+  if (!allowUnderdetermined && rank < 2 * n - 3) {
     throw new Error('稀疏 SMACOF 恢复构型秩不足，几何退化');
   }
   const refTri = selectReferenceTriangle(X);
-  if (!(refTri.absArea > 1e-6)) {
+  if (!allowUnderdetermined && !(refTri.absArea > 1e-6)) {
     throw new Error('参考三角形面积退化，节点近共线');
   }
 
@@ -483,9 +560,10 @@ function sparseSmacofHuber(n, edges, options = {}) {
     positions: X,
     distances: D,
     eigenvalues: spectral.eigenvalues,
-    thirdDimension: spectral.thirdDimension,
+    thirdDimension: Math.sqrt(Math.max(0, spectral.eigenvalues[2] || 0)),
     complete,
     missingEdges: missingCount,
+    underdetermined,
     edgeCount: q,
     iterations: iter,
     converged,
@@ -1038,6 +1116,8 @@ class CooperativeEskf2D {
     this.anchor = [anchorPos[0], anchorPos[1]];
     this.sigmaRange = options.sigmaRange ?? DEFAULT_SIGMA_RANGE;
     this.sigmaInc = options.sigmaInc ?? DEFAULT_SIGMA_INC;
+    this.stationarySigmaInc = options.stationarySigmaInc ?? DEFAULT_STATIONARY_SIGMA_INC;
+    this.stationaryThreshM = options.stationaryThreshM ?? DEFAULT_STATIONARY_THRESH_M;
     this.nisGate = options.nisGate ?? DEFAULT_NIS_GATE;
     this.V = this.sigmaRange * this.sigmaRange;
 
@@ -1086,9 +1166,14 @@ class CooperativeEskf2D {
 
   /**
    * 惯导增量预测步：u 为 N×2 局部伪导航系步进位移增量 [[du0x,du0y], ...]。
-   * 支持任意时间步长，按位移幅度自适应缩放过程噪声或固定单步噪声。
+   * 按节点独立构造 Qworld：无惯导锚点（zeroFlags[i]）或本步位移小于静止阈值时使用极小底噪且不乘 noiseScale，
+   * 运动节点保持 sigmaInc * sqrt(noiseScale)。
+   *
+   * @param {number[][]} u N×2 局部伪导航系步进位移增量
+   * @param {number} [noiseScale=1.0] 运动节点过程方差时间缩放因子
+   * @param {boolean[]|null} [zeroFlags=null] 节点是否属于无惯导静止锚点
    */
-  predict(u, noiseScale = 1.0) {
+  predict(u, noiseScale = 1.0, zeroFlags = null) {
     const n = this.n;
     const m = this.m;
     this.anchor[0] += u[0][0];
@@ -1110,9 +1195,30 @@ class CooperativeEskf2D {
     }
     const FPFT = mul(mul(F, this.P), transpose(F));
     const scale = Math.max(0, noiseScale);
+
+    // 按节点独立计算本步增量方差（静止节点不乘 noiseScale）
+    const v = new Array(this.N);
+    const sMove2 = scale * this.sigmaInc * this.sigmaInc;
+    const sStat2 = this.stationarySigmaInc * this.stationarySigmaInc;
+    for (let idx = 0; idx < this.N; idx++) {
+      const isZero = Array.isArray(zeroFlags) ? Boolean(zeroFlags[idx]) : false;
+      const stepNorm = Math.hypot(u[idx][0], u[idx][1]);
+      v[idx] = (isZero || stepNorm < this.stationaryThreshM) ? sStat2 : sMove2;
+    }
+
+    const QworldStep = zeros(m, m);
+    for (let axis = 0; axis < 2; axis++) {
+      const off = axis * n;
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          QworldStep[off + i][off + j] = (i === j ? v[i + 1] : 0) + v[0];
+        }
+      }
+    }
+    const Qstep = sym(mul(mul(transpose(this.T), QworldStep), this.T));
     for (let i = 0; i < m; i++) {
       for (let j = 0; j < m; j++) {
-        FPFT[i][j] += scale * this.Q[i][j];
+        FPFT[i][j] += Qstep[i][j];
       }
     }
     this.P = sym(FPFT);
@@ -1224,6 +1330,8 @@ module.exports = {
   DEFAULT_HUBER_K,
   DEFAULT_SIGMA_RANGE,
   DEFAULT_SIGMA_INC,
+  DEFAULT_STATIONARY_SIGMA_INC,
+  DEFAULT_STATIONARY_THRESH_M,
   DEFAULT_CHIRALITY_AREA_RATIO,
   DEFAULT_SIGMA_GATE_DEG,
   DEFAULT_SCORE_GATE,

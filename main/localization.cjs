@@ -763,11 +763,12 @@ class Localization {
 
     // 1. 局部伪导航系步进位移增量（供 ESKF 右局部误差状态预测）
     const uLocal = raw.map((p, i) => [p[0] - this.previousRaw[i][0], p[1] - this.previousRaw[i][1]]);
+    const zeroFlags = ids.map(id => this.defaultZeroNodes.has(id));
     const dtSec = Math.max(0.01, (batch.endMs - batch.startMs) / 1000);
     const noiseScale = Math.max(1, Math.round(dtSec * 100)); // 对应 100 Hz 惯导增量累积方差
 
     try {
-      this.eskf.predict(uLocal, noiseScale);
+      this.eskf.predict(uLocal, noiseScale, zeroFlags);
 
       // 2. 按物理采样时间戳逐边执行标量卡方门限（NIS <= 6.635）与 Joseph 更新
       pendingRanges.sort((a, b) => a.t_us - b.t_us);
