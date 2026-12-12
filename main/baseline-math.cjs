@@ -10,8 +10,8 @@
  */
 
 const DEFAULT_HUBER_K = 1.5;
-const DEFAULT_SIGMA_RANGE = 0.20;
-const DEFAULT_SIGMA_INC = 0.012;
+const DEFAULT_SIGMA_RANGE = 0.30;
+const DEFAULT_SIGMA_INC = 0.01;
 const DEFAULT_STATIONARY_SIGMA_INC = 3e-4; // 静止节点过程噪声标准差（不乘 noiseScale）
 const DEFAULT_STATIONARY_THRESH_M = 1e-3;  // 步进位移静止判定阈值（m）
 const DEFAULT_CHIRALITY_AREA_RATIO = 0.12;
@@ -1119,6 +1119,8 @@ class CooperativeEskf2D {
     this.stationarySigmaInc = options.stationarySigmaInc ?? DEFAULT_STATIONARY_SIGMA_INC;
     this.stationaryThreshM = options.stationaryThreshM ?? DEFAULT_STATIONARY_THRESH_M;
     this.nisGate = options.nisGate ?? DEFAULT_NIS_GATE;
+    this.lockStaticNodes = options.lockStaticNodes !== false;
+    this.lockedMask = new Array(this.N).fill(false);
     this.V = this.sigmaRange * this.sigmaRange;
 
     this.T = this._chart(this.x);
@@ -1173,9 +1175,14 @@ class CooperativeEskf2D {
    * @param {number} [noiseScale=1.0] 运动节点过程方差时间缩放因子
    * @param {boolean[]|null} [zeroFlags=null] 节点是否属于无惯导静止锚点
    */
-  predict(u, noiseScale = 1.0, zeroFlags = null) {
+  predict(u, noiseScale = 1.0, zeroFlags = null, lockedMask = null) {
     const n = this.n;
     const m = this.m;
+    if (this.lockStaticNodes && Array.isArray(lockedMask) && lockedMask.length === this.N) {
+      this.lockedMask = lockedMask.map(Boolean);
+    } else {
+      this.lockedMask = new Array(this.N).fill(false);
+    }
     this.anchor[0] += u[0][0];
     this.anchor[1] += u[0][1];
 
@@ -1196,11 +1203,15 @@ class CooperativeEskf2D {
     const FPFT = mul(mul(F, this.P), transpose(F));
     const scale = Math.max(0, noiseScale);
 
-    // 按节点独立计算本步增量方差（静止节点不乘 noiseScale）
+    // 按节点独立计算本步增量方差（锁定未移动节点方差为 0，其余静止节点不乘 noiseScale）
     const v = new Array(this.N);
     const sMove2 = scale * this.sigmaInc * this.sigmaInc;
     const sStat2 = this.stationarySigmaInc * this.stationarySigmaInc;
     for (let idx = 0; idx < this.N; idx++) {
+      if (this.lockStaticNodes && this.lockedMask[idx]) {
+        v[idx] = 0;
+        continue;
+      }
       const isZero = Array.isArray(zeroFlags) ? Boolean(zeroFlags[idx]) : false;
       const stepNorm = Math.hypot(u[idx][0], u[idx][1]);
       v[idx] = (isZero || stepNorm < this.stationaryThreshM) ? sStat2 : sMove2;
@@ -1231,6 +1242,9 @@ class CooperativeEskf2D {
    */
   updateRange(i, j, measuredDist, offsetI = [0, 0], offsetJ = [0, 0]) {
     if (i === j || !Number.isFinite(measuredDist) || measuredDist <= 0) return { accepted: false, nis: NaN };
+    if (this.lockStaticNodes && this.lockedMask[i] && this.lockedMask[j]) {
+      return { accepted: false, nis: 0, skippedLocked: true };
+    }
     const n = this.n;
     const m = this.m;
 
@@ -1279,8 +1293,17 @@ class CooperativeEskf2D {
       return { accepted: false, nis, innovation: v };
     }
 
-    // 卡尔曼增益 K = PH / f
+    // 卡尔曼增益 K = PH / f；开启锁定未移动节点时，严格置零锁定节点的位移与航向增益
     const K = PH.map(val => val / f);
+    if (this.lockStaticNodes) {
+      for (let k = 0; k < n; k++) {
+        if (this.lockedMask[k + 1]) {
+          K[k] = 0;
+          K[n + k] = 0;
+          K[2 * n + k] = 0;
+        }
+      }
+    }
     // Joseph 稳定协方差更新：P = (I - K H) P (I - K H)^T + V K K^T
     const M = eye(m);
     for (let r = 0; r < m; r++) {

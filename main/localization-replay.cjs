@@ -81,14 +81,14 @@ function readJournal(file,info){
 }
 /** @brief 独立文件定位实例：共用生产模型和算法，从不创建、连接或写入物理串口。 */
 class FileReplay {
-  constructor(){this.state='idle';this.active=false;this.file='';this.speed=1;this.index=0;this.bytes=0;this.position=0;this.total=0;this.duration=0;this.error='';this.logs=[];this.logId=0;this.generation=0;this.automatic=false;this.skipClockCheck=false;this.engine=null;}
+  constructor(){this.state='idle';this.active=false;this.file='';this.speed=1;this.index=0;this.bytes=0;this.position=0;this.total=0;this.duration=0;this.error='';this.logs=[];this.logId=0;this.generation=0;this.automatic=false;this.skipClockCheck=false;this.lockStaticNodes=true;this.engine=null;}
   log(text,type='system'){this.logs.push({id:++this.logId,time:this.now||Date.now(),text,type});if(this.logs.length>200)this.logs.shift();}
   snapshot(){
     const engine=this.engine,now=this.now||Date.now();
     const local=engine?.localization.snapshot(),model=engine?.model.snapshot(now,false);
     const localization=local?{...local,source:SOURCE,experimentActive:true,fileMode:true,canAdvance:local.canAdvance&&!this.automatic&&['playing','paused','ended'].includes(this.state)}:null;
     const port=model?{path:SOURCE,label:'文件回放',connected:true,nodeId:engine.model.self,matrixNodes:model.nodes,matrixEdges:model.edges.map(({history,...edge})=>edge),positionNodeIds:engine.positions.nodesForPort(SOURCE)}:null;
-    return {active:this.active,state:this.state,file:this.file,fileName:this.file?path.basename(this.file):'',speed:this.speed,index:this.index,total:this.total,bytes:this.bytes,position:this.position,duration:this.duration,now,operationsAvailable:!!this.journal,assumedOperations:this.journal?.assumedOperations===true,automatic:this.automatic,skipClockCheck:this.skipClockCheck,localization,port,latestPositions:engine?engine.positions.snapshot(now,new Map([[SOURCE,{connected:true}]])):[],error:this.error,logs:this.logs.slice(),diagnostics:{unmappedFrames:engine?.unmappedFrames||0}};
+    return {active:this.active,state:this.state,file:this.file,fileName:this.file?path.basename(this.file):'',speed:this.speed,index:this.index,total:this.total,bytes:this.bytes,position:this.position,duration:this.duration,now,operationsAvailable:!!this.journal,assumedOperations:this.journal?.assumedOperations===true,automatic:this.automatic,skipClockCheck:this.skipClockCheck,lockStaticNodes:this.lockStaticNodes,localization,port,latestPositions:engine?engine.positions.snapshot(now,new Map([[SOURCE,{connected:true}]])):[],error:this.error,logs:this.logs.slice(),diagnostics:{unmappedFrames:engine?.unmappedFrames||0}};
   }
   /** @brief 校验成功后才替换当前文件；失败保持既有回放及结果。 */
   async loadFile(file){
@@ -103,7 +103,7 @@ class FileReplay {
   }
   initialize(){
     this.index=0;this.bytes=0;this.position=0;this.opIndex=0;this.error='';this.now=this.journal?.startedAt_ms||this.info.first;
-    const model=new Model({clock:()=>this.now}),localization=new Localization({lightIngest:true,allowUnmappedReceiveTime:this.skipClockCheck}),positions=new LatestPositions();
+    const model=new Model({clock:()=>this.now}),localization=new Localization({lightIngest:true,allowUnmappedReceiveTime:this.skipClockCheck,lockStaticNodes:this.lockStaticNodes}),positions=new LatestPositions();
     localization.selectSource(SOURCE);const engine=this.engine={model,localization,positions,pairs:new Set(),unmappedFrames:0,telemetry:this.journal?.initial?.model?.telemetry||'detecting'};
     const initial=this.journal?.initial;
     if(initial){
@@ -228,6 +228,17 @@ class FileReplay {
         this.skipClockCheck=args.skip;
         if(this.file){this.initialize();this.state='ready';}
         this.log(args.skip?'已跳过时钟检查，回放结果已重置':'已恢复时钟检查，回放结果已重置');return this.snapshot();
+      }catch(error){Object.assign(this,previous);throw error;}
+    }
+    if(action==='lockStatic'){
+      if(['playing','paused'].includes(this.state))throw Error('请先停止回放再修改锁定未移动节点设置');
+      if(typeof args.enabled!=='boolean')throw Error('锁定未移动节点配置无效');
+      if(args.enabled===this.lockStaticNodes)return this.snapshot();
+      await this.quiesce();const previous={...this};
+      try{
+        this.lockStaticNodes=args.enabled;
+        if(this.file){this.initialize();this.state='ready';}
+        this.log(args.enabled?'已开启锁定未移动节点，回放结果已重置':'已关闭锁定未移动节点，回放结果已重置');return this.snapshot();
       }catch(error){Object.assign(this,previous);throw error;}
     }
     if(action==='automatic'){

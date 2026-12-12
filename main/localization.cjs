@@ -125,6 +125,7 @@ class Localization {
       sigmaGateDeg: DEFAULT_SIGMA_GATE_DEG,
       scoreGate: DEFAULT_SCORE_GATE,
       nisGate: DEFAULT_NIS_GATE,
+      lockStaticNodes: true,
       strictAlignment: false,
       allowUnmappedReceiveTime: false,
       lightIngest: false,
@@ -145,6 +146,9 @@ class Localization {
     this.options.huberK = clamp(opts.huberK, 0.3, 10, this.options.huberK);
     this.options.nisGate = clamp(opts.nisGate, 1, 100, this.options.nisGate);
     this.options.sigmaGateDeg = clamp(opts.sigmaGateDeg, 5, 180, this.options.sigmaGateDeg);
+    if (typeof opts.lockStaticNodes === 'boolean') {
+      this.options.lockStaticNodes = opts.lockStaticNodes;
+    }
     if (opts.alignmentMs !== undefined) {
       this.options.alignment_us = Math.round(clamp(opts.alignmentMs, 20, 2000, this.options.alignment_us / 1000) * 1000);
     }
@@ -153,6 +157,7 @@ class Localization {
       this.eskf.V = this.options.sigmaRange * this.options.sigmaRange;
       this.eskf.sigmaInc = this.options.sigmaInc;
       this.eskf.nisGate = this.options.nisGate;
+      this.eskf.lockStaticNodes = this.options.lockStaticNodes;
       const s2 = this.options.sigmaInc * this.options.sigmaInc;
       for (let axis = 0; axis < 2; axis++) {
         const off = axis * this.eskf.n;
@@ -172,6 +177,8 @@ class Localization {
     this.nodeMap = new Map();
     /** 静止阶段未收到真实位置、带入阶段2后仍使用默认(0,0,0)的节点；收到真实位置后移除。 */
     this.defaultZeroNodes = new Set();
+    /** 本次实验自初始化以来出现过有效非零惯导位移的节点集合。 */
+    this.movedNodes = new Set();
     this.edgeMap = new Map();
     this.last = new Map();
     this.endpointBoots = new Map();
@@ -461,6 +468,7 @@ class Localization {
   }
 
   ingest(event, nowMs = Date.now(), { countDistance = true } = {}) {
+    if (this.stage === 3 && this.correctionPaused) return this._result();
     if (!event || !Number.isInteger(event.a) || !Number.isInteger(event.b) || event.a < 0 || event.b < 0 || event.a > 0xffffffff || event.b > 0xffffffff || event.a === event.b || !(event.distance >= 0) || !Number.isFinite(event.distance) || !Number.isFinite(event.t_us) || event.t_us < 0) {
       this.diagnostics.invalid++;
       return this._result();
@@ -531,6 +539,7 @@ class Localization {
   }
 
   ingestPosition(event, nowMs = Date.now()) {
+    if (this.stage === 3 && this.correctionPaused) return this._result();
     const p = event?.position || event?.p || (event && [event.x, event.y, event.z]);
     const id = event?.node;
     const t = event?.t_us;
@@ -764,11 +773,21 @@ class Localization {
     // 1. 局部伪导航系步进位移增量（供 ESKF 右局部误差状态预测）
     const uLocal = raw.map((p, i) => [p[0] - this.previousRaw[i][0], p[1] - this.previousRaw[i][1]]);
     const zeroFlags = ids.map(id => this.defaultZeroNodes.has(id));
+    ids.forEach((id, i) => {
+      if (zeroFlags[i]) return;
+      const origin = this.baseline?.origins?.[i];
+      const dispFromOrigin = origin ? Math.hypot(raw[i][0] - origin[0], raw[i][1] - origin[1]) : 0;
+      const stepDisp = Math.hypot(uLocal[i][0], uLocal[i][1]);
+      if (dispFromOrigin >= this.options.motionEpsilon_m || stepDisp >= this.options.motionEpsilon_m) {
+        this.movedNodes.add(id);
+      }
+    });
+    const lockedMask = ids.map(id => this.options.lockStaticNodes && !this.movedNodes.has(id));
     const dtSec = Math.max(0.01, (batch.endMs - batch.startMs) / 1000);
     const noiseScale = Math.max(1, Math.round(dtSec * 100)); // 对应 100 Hz 惯导增量累积方差
 
     try {
-      this.eskf.predict(uLocal, noiseScale, zeroFlags);
+      this.eskf.predict(uLocal, noiseScale, zeroFlags, lockedMask);
 
       // 2. 按物理采样时间戳逐边执行标量卡方门限（NIS <= 6.635）与 Joseph 更新
       pendingRanges.sort((a, b) => a.t_us - b.t_us);
@@ -894,7 +913,11 @@ class Localization {
         const latestLocalDisp = ids.map((id, k) => {
           const node = this.nodeMap.get(id);
           const origin = this.baseline.origins[k];
-          return [node.raw[0] - origin[0], node.raw[1] - origin[1]];
+          const disp = [node.raw[0] - origin[0], node.raw[1] - origin[1]];
+          if (!this.defaultZeroNodes.has(id) && Math.hypot(disp[0], disp[1]) >= this.options.motionEpsilon_m) {
+            this.movedNodes.add(id);
+          }
+          return disp;
         });
 
         // 边缘化协方差一致性交接（Huber-IRLS 精度矩阵逆 + 解析终点雅可比映射 P_T）
@@ -903,7 +926,8 @@ class Localization {
         this.eskf = new CooperativeEskf2D(this.handoff.x, this.handoff.P, this.handoff.anchorPos, {
           sigmaRange: this.options.sigmaRange,
           sigmaInc: this.options.sigmaInc,
-          nisGate: this.options.nisGate
+          nisGate: this.options.nisGate,
+          lockStaticNodes: this.options.lockStaticNodes
         });
         this.P = this.eskf.P;
         this.previousRaw = ids.map(id => this.nodeMap.get(id).raw.slice());
@@ -1007,6 +1031,7 @@ class Localization {
         huberK: this.options.huberK,
         nisGate: this.options.nisGate,
         sigmaGateDeg: this.options.sigmaGateDeg,
+        lockStaticNodes: this.options.lockStaticNodes,
         alignmentMs: Math.round(this.options.alignment_us / 1000)
       },
       nodes: this._ids().map(id => this._snapshotNode(id, nowMs)),

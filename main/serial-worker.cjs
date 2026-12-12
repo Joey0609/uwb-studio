@@ -710,7 +710,13 @@ async function localizationAction({action,path:source,destination,force,options}
     if(action==='advance'||action==='toggleCorrection')return fileReplayAction({action,force});
     if(action==='reset')return fileReplayAction({action:'close'});
     if(action==='start')return fileReplayAction({action:'start'});
-    if(action==='setOptions'){fileReplay.engine?.localization?.setOptions(options);return fileReplay.snapshot();}
+    if(action==='setOptions'){
+      if(options&&options.lockStaticNodes!==undefined&&options.lockStaticNodes!==fileReplay.lockStaticNodes){
+        if(['playing','paused'].includes(fileReplay.state))throw Error('回放进行中不允许修改锁定未移动节点设置');
+        fileReplay.lockStaticNodes=Boolean(options.lockStaticNodes);
+      }
+      fileReplay.engine?.localization?.setOptions(options);return fileReplay.snapshot();
+    }
     if(action==='source')throw Error('请先关闭文件回放，再切换实时来源');
     throw Error('文件回放操作无效');
   }
@@ -752,8 +758,14 @@ async function localizationAction({action,path:source,destination,force,options}
   }else if(action==='toggleCorrection'){
     if(!experiment.active||experiment.finalized)throw Error('请先开始实验');
     if(localization.stage!==3)throw Error('当前尚未进入位置修正阶段');
-    localization.setCorrectionPaused(!localization.correctionPaused,Date.now());
+    const boundary={afterChunks:experiment.recorder.chunks,at_ms:Date.now(),stageBefore:localization.stage};
+    localization.setCorrectionPaused(true,boundary.at_ms);
+    experiment.stopRecording();
+    await experiment.recordOperation('toggleCorrection',{...boundary,success:true,stageAfter:localization.stage,paused:true});
   }else if(action==='setOptions'){
+    if(experiment.active&&options&&options.lockStaticNodes!==undefined&&options.lockStaticNodes!==localization.options.lockStaticNodes){
+      throw Error('实验开始后不允许修改锁定未移动节点设置');
+    }
     localization.setOptions(options);
   }else if(action==='discard'){
     const result=await experiment.discard();modelDistancePairs.clear();clearLocationTimes(localization.source);idlePreviews.delete(localization.source);return result;

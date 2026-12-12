@@ -146,7 +146,7 @@ else{
     });
     ipcMain.handle('uwb:fileReplayAction',async(event,args)=>{
       if(event.sender.id!==window.webContents.id||event.senderFrame!==window.webContents.mainFrame)throw Error('无效操作来源');
-      if(!args||typeof args!=='object'||Array.isArray(args)||!['open','history','start','pause','continue','stop','close','speed','automatic','advance','snapshot'].includes(args.action))throw Error('文件回放操作无效');
+      if(!args||typeof args!=='object'||Array.isArray(args)||!['open','openFolder','history','start','pause','continue','stop','close','speed','automatic','clockCheck','lockStatic','advance','toggleCorrection','snapshot'].includes(args.action))throw Error('文件回放操作无效');
       return fileReplayFiles.action(args);
     });
     ipcMain.handle('uwb:chooseExperimentDirectory',async()=>{

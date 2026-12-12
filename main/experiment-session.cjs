@@ -4,12 +4,12 @@ const {SessionRecorder}=require('./session-io.cjs');
 const {SessionJournal}=require('./session-journal.cjs');
 /** @brief 实验从显式开始起按观察串口原样录制；每轮实验独立保存为文件夹（raw_serial.csv、session.json、observations.csv、result.json），失败可重试。 */
 class ExperimentSession {
-  constructor(localization,directory){this.localization=localization;this.directory=directory;this.active=false;this.saving=false;this.finalized=false;this.error='';this.journal=null;this.obsStream=null;this.obsPath='';this.obsBlocked=false;}
+  constructor(localization,directory){this.localization=localization;this.directory=directory;this.active=false;this.saving=false;this.finalized=false;this.recordingStopped=false;this.error='';this.journal=null;this.obsStream=null;this.obsPath='';this.obsBlocked=false;}
   snapshot(){const s=this.localization.snapshot();return {...s,stage:this.active?s.stage:0,canAdvance:this.active&&!this.finalized&&s.canAdvance,experimentActive:this.active,saving:this.saving,recordingError:this.error};}
   async start(){
     if(this.starting||this.active)throw Error('实验已经开始，请先重置并保存');
     if(!this.localization.source)throw Error('请选择已连接的观察串口');
-    this.starting=true;this.error='';this.finalized=false;this.journal=null;
+    this.starting=true;this.error='';this.finalized=false;this.recordingStopped=false;this.journal=null;
     try{
       const tempDir=path.join(this.directory,'experiments',randomUUID());
       this.recorder=new SessionRecorder(tempDir,this.localization.source,error=>{this.error=error;});
@@ -36,9 +36,10 @@ class ExperimentSession {
     return this.flushJournal();
   }
   async flushJournal(){if(this.journal)await this.journal.flush();}
-  capture(port,chunk,time){if(this.active&&!this.finalized&&port===this.localization.source)this.recorder.write(chunk,time);}
+  stopRecording(){this.recordingStopped=true;}
+  capture(port,chunk,time){if(this.active&&!this.finalized&&!this.recordingStopped&&port===this.localization.source)this.recorder.write(chunk,time);}
   recordObservation(time,port,nodeA,nodeB,distanceM,kind){
-    if(!this.active||this.finalized||port!==this.localization.source||!this.obsStream||this.obsBlocked)return;
+    if(!this.active||this.finalized||this.recordingStopped||port!==this.localization.source||!this.obsStream||this.obsBlocked)return;
     if(!this.obsStream.write([time,port,nodeA,nodeB,distanceM,kind].join(',')+'\r\n'))this.obsBlocked=true;
   }
   async closeObservations(){const s=this.obsStream;if(!s||s.writableEnded)return;await new Promise(resolve=>{s.end(resolve);});}
@@ -72,7 +73,7 @@ class ExperimentSession {
       await fs.copyFile(this.obsPath,observationsFilePath,fsSync.constants.COPYFILE_EXCL);created.push(observationsFilePath);
       const resultPayload={savedAt_ms:Date.now(),startedAt_ms:this.startedAt_ms,endedAt_ms:boundary.at_ms,source:this.localization.source,result:this.localization.snapshot()};
       await fs.writeFile(resultFilePath,JSON.stringify(resultPayload,null,2),{flag:'wx'});created.push(resultFilePath);
-      this.active=false;this.error='';this.obsStream=null;this.obsPath='';this.localization.reset();
+      this.active=false;this.recordingStopped=false;this.error='';this.obsStream=null;this.obsPath='';this.localization.reset();
       return {...this.snapshot(),filePath,sessionFilePath,observationsFilePath,resultFilePath,expDir};
     }catch(error){
       for(const file of created)try{await fs.unlink(file);}catch{}
@@ -96,7 +97,7 @@ class ExperimentSession {
       await this.recorder?.close();
       await this.closeObservations();
       if(tempDir)try{await fs.rm(tempDir,{recursive:true,force:true});}catch{}
-      this.active=false;this.finalized=false;this.error='';this.journal=null;this.obsStream=null;this.obsPath='';this.recorder=null;
+      this.active=false;this.finalized=false;this.recordingStopped=false;this.error='';this.journal=null;this.obsStream=null;this.obsPath='';this.recorder=null;
       this.localization.reset();
       return this.snapshot();
     }finally{this.saving=false;}
